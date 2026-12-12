@@ -390,6 +390,42 @@ export class MujocoRobotEnv {
     actions: number[],
     nnTrace?: { hidden1: number[]; hidden2: number[] },
   ): { frame: SimFrame3D; reward: number; done: boolean } {
+    const { act, torsoPos, contacts, reward } = this.advance(actions, true);
+    const frame = this.buildFrame(torsoPos, contacts, act, nnTrace);
+    return { frame, reward, done: !this.alive };
+  }
+
+  /**
+   * Training fast path: identical physics, reward and fall condition to step(), but skips
+   * per-contact force solves and the Float32Array render frame.
+   */
+  stepHeadless(actions: number[]): { obs: number[]; reward: number; done: boolean; distance: number } {
+    const { torsoPos, reward } = this.advance(actions, false);
+    return { obs: this.observe(), reward, done: !this.alive, distance: torsoPos[0] - this.startX };
+  }
+
+  /** Render frame of the current state without advancing physics (e.g. right after reset()). */
+  getCurrentFrame(): SimFrame3D {
+    const { model, data } = this.requireLive();
+    // Recompute derived quantities (pure: qpos/qvel/warmstart are untouched) in case stepHeadless ran last.
+    this.mj.mj_forward(model, data);
+    const xpos = data.xpos;
+    const tb = this.torsoBody * 3;
+    const torsoPos: [number, number, number] = [
+      finiteOr(xpos[tb]),
+      finiteOr(xpos[tb + 1]),
+      finiteOr(xpos[tb + 2]),
+    ];
+    const ctrl = data.ctrl;
+    const act: number[] = new Array<number>(this.actDim);
+    for (let a = 0; a < this.actDim; a++) act[a] = finiteOr(ctrl[a]);
+    return this.buildFrame(torsoPos, this.collectContacts().list, act);
+  }
+
+  private advance(
+    actions: number[],
+    withContactForces: boolean,
+  ): { act: number[]; torsoPos: [number, number, number]; contacts: ContactForce3D[]; reward: number } {
     const { model, data } = this.requireLive();
     const mj = this.mj;
 
@@ -411,7 +447,13 @@ export class MujocoRobotEnv {
       mj.mj_step(model, data);
     }
     // mj_step leaves positions-dependent quantities one integration behind; refresh them.
-    mj.mj_forward(model, data);
+    // The headless path only needs poses + contacts; neither feeds back into the next mj_step.
+    if (withContactForces) {
+      mj.mj_forward(model, data);
+    } else {
+      mj.mj_kinematics(model, data);
+      mj.mj_collision(model, data);
+    }
 
     const xpos = data.xpos;
     const tb = this.torsoBody * 3;
@@ -420,8 +462,15 @@ export class MujocoRobotEnv {
       finiteOr(xpos[tb + 1]),
       finiteOr(xpos[tb + 2]),
     ];
-    const contactForces = this.collectContacts();
-    const torsoTouchesGround = contactForces.torsoHit;
+    let contacts: ContactForce3D[] = [];
+    let torsoTouchesGround: boolean;
+    if (withContactForces) {
+      const collected = this.collectContacts();
+      contacts = collected.list;
+      torsoTouchesGround = collected.torsoHit;
+    } else {
+      torsoTouchesGround = this.torsoTouchesGround();
+    }
 
     const up = finiteOr(this.uprightness(), -1);
     const fwdVel = finiteOr((torsoPos[0] - x0) / CONTROL_DT);
@@ -441,9 +490,28 @@ export class MujocoRobotEnv {
     }
     this.returnScore += reward;
     this.stepCount += 1;
+    return { act, torsoPos, contacts, reward };
+  }
 
-    const frame = this.buildFrame(torsoPos, contactForces.list, act, nnTrace);
-    return { frame, reward, done: !this.alive };
+  /** Same torso-vs-ground/obstacle test as collectContacts(), reading only the geom ids. */
+  private torsoTouchesGround(): boolean {
+    const { data } = this.requireLive();
+    const ncon = data.ncon;
+    if (ncon === 0) return false;
+    const vec = data.contact;
+    try {
+      for (let c = 0; c < ncon; c++) {
+        const con = vec.get(c);
+        if (!con) continue;
+        const g1 = con.geom1;
+        const g2 = con.geom2;
+        con.delete();
+        if ((this.isGroundGeom[g1] && this.isTorsoGeom[g2]) || (this.isGroundGeom[g2] && this.isTorsoGeom[g1])) return true;
+      }
+    } finally {
+      vec.delete();
+    }
+    return false;
   }
 
   private collectContacts(): { list: ContactForce3D[]; torsoHit: boolean } {

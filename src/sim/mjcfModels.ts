@@ -112,13 +112,13 @@ function humanoidBody(): { body: string; actuators: string } {
         <joint name="${side}_hipx" type="hinge" axis="1 0 0" range="-0.3 0.3" stiffness="110" damping="5" armature="0.04"/>
         <geom name="${side}_hip_geom" type="sphere" size="0.07" mass="0.6" rgba="0.2 0.24 0.32 1"/>
         <body name="${side}_thigh">
-          <joint name="${side}_hipy" type="hinge" axis="0 1 0" range="-1.4 0.6" stiffness="70" damping="4" armature="0.04"/>
+          <joint name="${side}_hipy" type="hinge" axis="0 1 0" range="-1.4 0.6" stiffness="120" damping="5" armature="0.04"/>
           <geom name="${side}_thigh_geom" type="capsule" fromto="0 0 0 0 0 -0.41" size="0.06" mass="2.6" rgba="0.86 0.88 0.94 1"/>
           <body name="${side}_shin" pos="0 0 -0.41">
-            <joint name="${side}_knee" type="hinge" axis="0 1 0" range="-0.05 2.2" stiffness="60" damping="3" armature="0.03"/>
+            <joint name="${side}_knee" type="hinge" axis="0 1 0" range="-0.05 2.2" stiffness="110" damping="4" armature="0.03"/>
             <geom name="${side}_shin_geom" type="capsule" fromto="0 0 0 0 0 -0.41" size="0.05" mass="2.2" rgba="0.2 0.24 0.32 1"/>
             <body name="${side}_foot" pos="0 0 -0.41">
-              <joint name="${side}_ankle" type="hinge" axis="0 1 0" range="-0.7 0.7" stiffness="110" damping="3" armature="0.02"/>
+              <joint name="${side}_ankle" type="hinge" axis="0 1 0" range="-0.7 0.7" stiffness="220" damping="6" armature="0.02"/>
               <geom name="foot_${i}" type="box" pos="0.035 0 -0.04" size="0.12 0.06 0.025" mass="0.8" friction="1.2 0.02 0.01" rgba="0.1 0.95 0.85 1"/>
             </body>
           </body>
