@@ -1,9 +1,19 @@
 import { useEffect, useRef, useState, type ChangeEvent } from 'react';
-import type { Algorithm3DId, RL3DConfig, Terrain3DId } from '../types/rl3d';
 import {
+  GRAVITY_PRESETS_3D,
+  PLAYBACK_SPEEDS_3D,
+  type Algorithm3DId,
+  type RL3DConfig,
+  type Terrain3DId,
+} from '../types/rl3d';
+import {
+  Clapperboard,
   Download,
   FastForward,
+  Flag,
   GitCompare,
+  Gauge,
+  Globe2,
   Pause,
   Play,
   RotateCcw,
@@ -19,6 +29,12 @@ export interface ControlPanelProps {
   burstProgress: { completed: number; total: number } | null;
   useBaseline: boolean;
   workerBusy: boolean;
+  storyActive: boolean;
+  arenaActive: boolean;
+  playbackSpeed: number;
+  onToggleStory: () => void;
+  onToggleArena: () => void;
+  onPlaybackSpeedChange: (speed: number) => void;
   onLoadPreset: () => void;
   onToggleBaseline: () => void;
   onToggleTrainLive: () => void;
@@ -37,6 +53,12 @@ export function ControlPanel({
   burstProgress,
   useBaseline,
   workerBusy,
+  storyActive,
+  arenaActive,
+  playbackSpeed,
+  onToggleStory,
+  onToggleArena,
+  onPlaybackSpeedChange,
   onLoadPreset,
   onToggleBaseline,
   onToggleTrainLive,
@@ -75,6 +97,41 @@ export function ControlPanel({
 
   return (
     <div className="studio-panel rounded-2xl p-3.5 space-y-3.5">
+      {/* Showcase Modes: LinkedIn reel + live 3-algorithm race */}
+      <div className="flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          data-testid="btn-evolution-story"
+          aria-pressed={storyActive}
+          onClick={onToggleStory}
+          className={`flex items-center gap-1.5 rounded-xl border px-3.5 py-2 text-xs font-extrabold tracking-wide transition active:scale-95 ${
+            storyActive
+              ? 'border-violet-300/70 bg-gradient-to-r from-violet-500/45 to-fuchsia-500/40 text-white shadow-[0_0_18px_-4px_rgba(167,139,250,0.8)]'
+              : 'border-violet-400/45 bg-gradient-to-r from-violet-500/20 to-fuchsia-500/15 text-violet-100 hover:from-violet-500/30 hover:to-fuchsia-500/25'
+          }`}
+        >
+          <Clapperboard className="h-3.5 w-3.5" />
+          <span>{storyActive ? 'Stop Evolution Story' : 'Evolution Story'}</span>
+          <span className="hidden font-semibold text-violet-200/80 sm:inline">Fall → Learn → Sprint</span>
+        </button>
+
+        <button
+          type="button"
+          data-testid="btn-algo-arena"
+          aria-pressed={arenaActive}
+          onClick={onToggleArena}
+          className={`flex items-center gap-1.5 rounded-xl border px-3.5 py-2 text-xs font-extrabold tracking-wide transition active:scale-95 ${
+            arenaActive
+              ? 'border-sky-300/70 bg-gradient-to-r from-cyan-500/40 via-emerald-500/35 to-amber-500/35 text-white shadow-[0_0_18px_-4px_rgba(56,189,248,0.8)]'
+              : 'border-sky-400/45 bg-gradient-to-r from-cyan-500/15 via-emerald-500/10 to-amber-500/15 text-sky-100 hover:from-cyan-500/25 hover:to-amber-500/25'
+          }`}
+        >
+          <Flag className="h-3.5 w-3.5" />
+          <span>{arenaActive ? 'Exit 3-Algo Race' : '3-Algo Race'}</span>
+          <span className="hidden font-semibold text-sky-200/80 sm:inline">ARS · CMA · OpenAI ES</span>
+        </button>
+      </div>
+
       {/* Primary Action Bar */}
       <div className="flex flex-wrap items-center gap-2">
         <button
@@ -181,6 +238,8 @@ export function ControlPanel({
             <option value="flat">Flat Lab</option>
             <option value="bumps">3D Bumps</option>
             <option value="blocks">Stepping Blocks</option>
+            <option value="ramps">Ramps (Up / Down)</option>
+            <option value="slalom">Neon Slalom</option>
           </select>
         </label>
 
@@ -190,14 +249,14 @@ export function ControlPanel({
             <span>Gravity</span>
             <span className="font-mono text-cyan-300 normal-case">
               {gravityDraft.toFixed(2)} m/s²
-              {gravityDraft <= 2.2 ? ' (Moon)' : gravityDraft <= 4.2 ? ' (Mars)' : ''}
+              {gravityDraft <= 2.2 ? ' (Moon)' : gravityDraft <= 4.2 ? ' (Mars)' : gravityDraft >= 18 ? ' (2x)' : ''}
             </span>
           </div>
           <input
             type="range"
             data-testid="slider-gravity"
             min={1.62}
-            max={15.0}
+            max={20.0}
             step={0.05}
             value={gravityDraft}
             onChange={(e) => setGravityDraft(parseFloat(e.target.value))}
@@ -245,6 +304,62 @@ export function ControlPanel({
               className="studio-range mt-1.5 w-full"
             />
           </label>
+        </div>
+      </div>
+
+      {/* Quick Gravity Presets & Playback Speed */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Gravity presets">
+          <span className="flex items-center gap-1 text-[10px] font-bold tracking-wider text-slate-400 uppercase">
+            <Globe2 className="h-3 w-3" /> Gravity
+          </span>
+          {GRAVITY_PRESETS_3D.map((preset) => {
+            const active = Math.abs(config.gravity - preset.gravity) < 0.02;
+            return (
+              <button
+                key={preset.id}
+                type="button"
+                data-testid={`gravity-preset-${preset.id}`}
+                aria-pressed={active}
+                onClick={() => {
+                  setGravityDraft(preset.gravity);
+                  commitGravity(preset.gravity);
+                }}
+                className={`rounded-full border px-2.5 py-1 text-[11px] font-semibold transition active:scale-95 ${
+                  active
+                    ? 'border-cyan-400/60 bg-cyan-500/20 text-cyan-100'
+                    : 'border-white/10 bg-white/5 text-slate-300 hover:bg-white/10 hover:text-white'
+                }`}
+              >
+                {preset.label}
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Playback speed">
+          <span className="flex items-center gap-1 text-[10px] font-bold tracking-wider text-slate-400 uppercase">
+            <Gauge className="h-3 w-3" /> Speed
+          </span>
+          {PLAYBACK_SPEEDS_3D.map((speed) => {
+            const active = Math.abs(playbackSpeed - speed.value) < 1e-6;
+            return (
+              <button
+                key={speed.value}
+                type="button"
+                data-testid={`speed-${speed.value}`}
+                aria-pressed={active}
+                onClick={() => onPlaybackSpeedChange(speed.value)}
+                className={`rounded-full border px-2.5 py-1 text-[11px] font-semibold transition active:scale-95 ${
+                  active
+                    ? 'border-violet-400/60 bg-violet-500/20 text-violet-100'
+                    : 'border-white/10 bg-white/5 text-slate-300 hover:bg-white/10 hover:text-white'
+                }`}
+              >
+                {speed.label}
+              </button>
+            );
+          })}
         </div>
       </div>
 

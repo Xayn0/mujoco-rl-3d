@@ -7,6 +7,11 @@ export interface CreatorBarProps {
   robot: RobotId3D;
   config: CreatorConfig3D;
   canvasRef: RefObject<HTMLCanvasElement | null>;
+  /**
+   * Renders the WebGL frame synchronously and reads it back (needed because the renderer runs with
+   * preserveDrawingBuffer: false). Falls back to a plain canvas.toBlob when absent.
+   */
+  captureFramePng?: () => Promise<Blob | null>;
   onChange: (patch: Partial<CreatorConfig3D>) => void;
   onStatusToast: (msg: string) => void;
 }
@@ -59,7 +64,7 @@ export async function deliverExportBlob(
   onStatusToast(`Saved ${filename}`);
 }
 
-export function CreatorBar({ robot, config, canvasRef, onChange, onStatusToast }: CreatorBarProps) {
+export function CreatorBar({ robot, config, canvasRef, captureFramePng, onChange, onStatusToast }: CreatorBarProps) {
   const [isRecording, setIsRecording] = useState(false);
   const recorderRef = useRef<MediaRecorder | null>(null);
   const abortRecordingRef = useRef<(() => void) | null>(null);
@@ -81,14 +86,18 @@ export function CreatorBar({ robot, config, canvasRef, onChange, onStatusToast }
     }
 
     const filename = `mujoco-rl3d-${robot}-${Date.now()}.png`;
-    if (typeof canvas.toBlob === 'function') {
-      canvas.toBlob((blob) => {
-        if (!blob) {
-          onStatusToast('Thumbnail capture failed (WebGL buffer unavailable).');
-          return;
-        }
-        void deliverExportBlob(blob, filename, 'image/png', onStatusToast);
-      }, 'image/png');
+    const deliver = (blob: Blob | null) => {
+      if (!blob) {
+        onStatusToast('Thumbnail capture failed (WebGL buffer unavailable).');
+        return;
+      }
+      void deliverExportBlob(blob, filename, 'image/png', onStatusToast);
+    };
+
+    if (captureFramePng) {
+      void captureFramePng().then(deliver, () => deliver(null));
+    } else if (typeof canvas.toBlob === 'function') {
+      canvas.toBlob(deliver, 'image/png');
     } else {
       onStatusToast('Thumbnail export unsupported in this browser.');
     }

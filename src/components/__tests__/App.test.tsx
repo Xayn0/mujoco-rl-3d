@@ -1,5 +1,6 @@
 import '@testing-library/jest-dom/vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { Profiler } from 'react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ROBOT_META_3D, type GeomVisualSpec, type RL3DConfig, type SimFrame3D } from '../../types/rl3d';
 import { TRAINED_PRESETS_3D } from '../../rl';
@@ -246,5 +247,95 @@ describe('MuJoCo RL 3D Studio App', () => {
     expect(screen.queryByTestId('policy-hud-canvas')).not.toBeInTheDocument();
     fireEvent.click(brainToggle);
     expect(screen.getByTestId('policy-hud-canvas')).toBeInTheDocument();
+  });
+
+  it('keeps the HUD populated via direct DOM writes with zero React commits during live playback', async () => {
+    let commits = 0;
+    render(
+      <Profiler id="app" onRender={() => (commits += 1)}>
+        <App />
+      </Profiler>,
+    );
+    await waitFor(() => {
+      expect(loadPresetSpy).toHaveBeenCalledWith('quadruped3d');
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId('hud-distance')).toHaveTextContent('1.42 m');
+    });
+    expect(screen.getByTestId('hud-speed')).toHaveTextContent(/\d+\.\d{2} m\/s/);
+    expect(screen.getByTestId('hud-return')).toHaveTextContent(/\d+\.\d/);
+    expect(screen.getByTestId('hud-iteration')).toHaveTextContent(
+      `#${TRAINED_PRESETS_3D.quadruped3d.champion.iteration}`,
+    );
+
+    const settled = commits;
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 400));
+    });
+    expect(commits).toBe(settled);
+  });
+
+  it('toggles the Evolution Story reel and the 3-Algo Race leaderboard', async () => {
+    render(<App />);
+    await waitFor(() => {
+      expect(loadPresetSpy).toHaveBeenCalledWith('quadruped3d');
+    });
+
+    const story = screen.getByTestId('btn-evolution-story');
+    expect(story).toHaveAttribute('aria-pressed', 'false');
+    fireEvent.click(story);
+    expect(story).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByTestId('hud-policy-badge')).toHaveTextContent(/Evolution Story/i);
+
+    const arena = screen.getByTestId('btn-algo-arena');
+    fireEvent.click(arena);
+    expect(arena).toHaveAttribute('aria-pressed', 'true');
+    expect(story).toHaveAttribute('aria-pressed', 'false');
+    expect(screen.getByTestId('hud-policy-badge')).toHaveTextContent(/3-Algo Race/i);
+    const board = screen.getByTestId('algo-leaderboard');
+    await waitFor(() => {
+      expect(screen.getByTestId('algo-leaderboard-row-1')).toHaveTextContent(/1st/);
+    });
+    expect(board).toHaveTextContent(/ARS V2-t/);
+    expect(board).toHaveTextContent(/Sep-CMA-ES/);
+    expect(board).toHaveTextContent(/OpenAI ES/);
+    expect(screen.getByTestId('algo-leaderboard-row-3')).toHaveTextContent(/3rd .* m/);
+
+    fireEvent.click(arena);
+    expect(arena).toHaveAttribute('aria-pressed', 'false');
+    expect(screen.queryByTestId('algo-leaderboard')).not.toBeInTheDocument();
+    expect(screen.getByTestId('hud-policy-badge')).toHaveTextContent(/Trained Champion/i);
+
+    // Picking the Gen 1 baseline leaves any show mode.
+    fireEvent.click(story);
+    fireEvent.click(screen.getByTestId('btn-toggle-baseline'));
+    expect(story).toHaveAttribute('aria-pressed', 'false');
+    expect(screen.getByTestId('hud-policy-badge')).toHaveTextContent(/Gen 1 Baseline/i);
+  });
+
+  it('offers ramps / slalom terrains, gravity presets and slow-mo playback pills', async () => {
+    render(<App />);
+    await waitFor(() => {
+      expect(loadPresetSpy).toHaveBeenCalledWith('quadruped3d');
+    });
+
+    const terrain = screen.getByTestId('select-terrain') as HTMLSelectElement;
+    expect(Array.from(terrain.options).map((o) => o.value)).toEqual(['flat', 'bumps', 'blocks', 'ramps', 'slalom']);
+    fireEvent.change(terrain, { target: { value: 'slalom' } });
+    expect(terrain.value).toBe('slalom');
+
+    expect(screen.getByTestId('gravity-preset-earth')).toHaveAttribute('aria-pressed', 'true');
+    fireEvent.click(screen.getByTestId('gravity-preset-moon'));
+    expect(screen.getByTestId('gravity-preset-moon')).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByTestId('gravity-preset-earth')).toHaveAttribute('aria-pressed', 'false');
+    fireEvent.click(screen.getByTestId('gravity-preset-heavy'));
+    expect(screen.getByTestId('gravity-preset-heavy')).toHaveAttribute('aria-pressed', 'true');
+
+    expect(screen.getByTestId('speed-1')).toHaveAttribute('aria-pressed', 'true');
+    fireEvent.click(screen.getByTestId('speed-0.5'));
+    expect(screen.getByTestId('speed-0.5')).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByTestId('speed-0.5')).toHaveTextContent('0.5x Slow-Mo');
+    fireEvent.click(screen.getByTestId('speed-1.5'));
+    expect(screen.getByTestId('speed-1.5')).toHaveAttribute('aria-pressed', 'true');
   });
 });

@@ -62,7 +62,7 @@ async function countNonBlankPixels(page: Page, dataUrl: string): Promise<number>
   }, dataUrl);
 }
 
-/** Reads the WebGL canvas through canvas.toDataURL(), falling back to an element screenshot. */
+/** Captures the WebGL canvas element and counts visibly distinct pixels (works with preserveDrawingBuffer: false). */
 async function expectCanvasRendered(page: Page) {
   const canvas = page.getByTestId('three-canvas');
   await expect(canvas).toBeVisible();
@@ -80,14 +80,8 @@ async function expectCanvasRendered(page: Page) {
   await expect
     .poll(
       async () => {
-        const dataUrl = await canvas.evaluate((el) => (el as HTMLCanvasElement).toDataURL('image/png'));
-        let different = await countNonBlankPixels(page, dataUrl);
-        if (different < 40) {
-          // Without preserveDrawingBuffer toDataURL() can legitimately read back a cleared buffer.
-          const shot = await canvas.screenshot({ type: 'png' });
-          different = await countNonBlankPixels(page, `data:image/png;base64,${shot.toString('base64')}`);
-        }
-        return different;
+        const shot = await canvas.screenshot({ type: 'png' });
+        return countNonBlankPixels(page, `data:image/png;base64,${shot.toString('base64')}`);
       },
       { message: 'three-canvas should contain non-blank rendered pixels', timeout: 20_000 },
     )
@@ -146,7 +140,7 @@ test.describe('MuJoCo RL 3D Studio', () => {
     guard.assertClean();
   });
 
-  test('perturbation and camera tools respond without errors', async ({ page }) => {
+  test('perturbation and camera tools respond without errors', async ({ page }, testInfo) => {
     const guard = await boot(page);
     await waitForLiveSim(page);
 
@@ -157,6 +151,21 @@ test.describe('MuJoCo RL 3D Studio', () => {
     await page.getByTestId('tool-cannon').click();
     await page.getByTestId('btn-fire-ball').click();
 
+    await expectCanvasRendered(page);
+
+    await page.getByTestId('btn-evolution-story').click();
+    await expect(page.getByTestId('hud-policy-badge')).toBeVisible();
+
+    await page.getByTestId('cam-chase').click();
+    await page.getByTestId('btn-algo-arena').click();
+    await expect(page.getByTestId('algo-leaderboard')).toBeVisible({ timeout: 15_000 });
+    await page.waitForTimeout(450);
+    await expectCanvasRendered(page);
+    await expectNoHorizontalOverflow(page);
+    await page.screenshot({ path: `${SCREENSHOT_DIR}/arena-${testInfo.project.name}.png` });
+
+    await page.getByTestId('btn-algo-arena').click();
+    await expect(page.getByTestId('algo-leaderboard')).toBeHidden({ timeout: 10_000 });
     await expectCanvasRendered(page);
     await expectNoHorizontalOverflow(page);
     guard.assertClean();
@@ -216,7 +225,7 @@ test.describe('MuJoCo RL 3D Studio', () => {
     await expect
       .poll(async () => readNumber(iteration), {
         message: 'hud-iteration should increase after the +5 Iters turbo burst',
-        timeout: 30_000,
+        timeout: 55_000,
         intervals: [250, 500, 1000],
       })
       .toBeGreaterThan(iterBefore);

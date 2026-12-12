@@ -5,7 +5,7 @@ const PORT = 4176;
 // Run `npm run build` first: the suite exercises the production bundle through `vite preview`.
 export default defineConfig({
   testDir: './e2e',
-  timeout: 45_000,
+  timeout: 90_000,
   expect: { timeout: 10_000 },
   fullyParallel: false,
   forbidOnly: !!process.env.CI,

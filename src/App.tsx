@@ -14,15 +14,21 @@ import {
   type SimFrame3D,
 } from './types/rl3d';
 import {
+  ALGO_ARENA_LANES,
+  ALGO_PRESETS_3D,
+  ARENA_MAIN_ALGORITHM,
   TRAINED_PRESETS_3D,
+  buildEvolutionStory,
   exportPolicyJson,
   forwardPolicy,
   getPolicyLayerSizes,
   importPolicyJson,
+  type ArenaLaneView,
+  type EvolutionStoryRuntime,
 } from './rl';
 import { CONTROL_DT, MujocoRobotEnv, RLWorkerClient } from './sim';
 import { studioSfx } from './audio/sfx';
-import { ThreeSceneCanvas, type HudTelemetrySnapshot } from './components/ThreeSceneCanvas';
+import { ThreeSceneCanvas, type StageApi } from './components/ThreeSceneCanvas';
 import { PolicyHudCanvas } from './components/PolicyHudCanvas';
 import { TelemetryChart } from './components/TelemetryChart';
 import { ControlPanel } from './components/ControlPanel';
@@ -54,6 +60,26 @@ function buildConfigForPreset(robot: RobotId3D, current?: RL3DConfig): RL3DConfi
   };
 }
 
+/** Seconds a finished episode is held on screen before every lane resets together. */
+const EPISODE_RESET_HOLD = 0.85;
+/** Max control steps per animation frame (keeps 1.5x playback smooth after a slow frame). */
+const MAX_STEPS_PER_FRAME = 4;
+
+/** Runtime state of one extra Arena lane: its own MujocoRobotEnv + policy + interpolation frames. */
+interface ArenaLaneRuntime extends ArenaLaneView {
+  env: MujocoRobotEnv;
+  genome: PolicyGenome3D;
+  obs: number[];
+}
+
+const isEpisodeDone = (env: MujocoRobotEnv, episodeSeconds: number): boolean =>
+  !env.isAlive || env.time >= episodeSeconds;
+
+function stepWithPolicy(env: MujocoRobotEnv, genome: PolicyGenome3D, obs: number[]): SimFrame3D {
+  const fwd = forwardPolicy(genome.weights, genome.layerSizes, obs, genome.obsMean, genome.obsStd);
+  return env.step(fwd.actions, { hidden1: fwd.hidden1, hidden2: fwd.hidden2 }).frame;
+}
+
 const INITIAL_ROBOT: RobotId3D = 'quadruped3d';
 const INITIAL_PRESET = TRAINED_PRESETS_3D[INITIAL_ROBOT];
 const INITIAL_CONFIG = buildConfigForPreset(INITIAL_ROBOT);
@@ -81,14 +107,9 @@ export function App() {
   const [shockwaveTrigger, setShockwaveTrigger] = useState(0);
   const [geomSpecs, setGeomSpecs] = useState<GeomVisualSpec[]>([]);
   const [toast, setToast] = useState<string | null>(null);
-  const [hud, setHud] = useState<HudTelemetrySnapshot>({
-    distance: 0,
-    speed: 0,
-    returnScore: 0,
-    iteration: INITIAL_PRESET.champion.iteration,
-    alive: true,
-    time: 0,
-  });
+  const [storyActive, setStoryActive] = useState(false);
+  const [arenaActive, setArenaActive] = useState(false);
+  const [playbackSpeed, setPlaybackSpeed] = useState(1);
 
   // Imperative refs for zero-lag 60fps simulation & WebWorker orchestration
   const envRef = useRef<MujocoRobotEnv | null>(null);
@@ -97,12 +118,20 @@ export function App() {
   const trainLoopTokenRef = useRef(0);
   const workerRef = useRef<RLWorkerClient | null>(null);
   const frameRef = useRef<SimFrame3D | null>(null);
+  const prevFrameRef = useRef<SimFrame3D | null>(null);
+  const interpAlphaRef = useRef(1);
+  const simAccumulatorRef = useRef(0);
+  const playbackSpeedRef = useRef(1);
+  const storyRef = useRef<EvolutionStoryRuntime | null>(null);
+  const arenaLanesRef = useRef<ArenaLaneRuntime[] | null>(null);
+  const stageApiRef = useRef<StageApi | null>(null);
   const obsRef = useRef<number[]>([]);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const configRef = useRef<RL3DConfig>(INITIAL_CONFIG);
   const activeGenomeRef = useRef<PolicyGenome3D>(INITIAL_PRESET.champion);
+  const championRef = useRef<PolicyGenome3D>(INITIAL_PRESET.champion);
   const pendingChampionRef = useRef<PolicyGenome3D | null>(null);
   const trainingRef = useRef(false);
   const useBaselineRef = useRef(false);
@@ -112,9 +141,36 @@ export function App() {
   const resetHoldRef = useRef(0);
 
   configRef.current = config;
+  championRef.current = champion;
+  playbackSpeedRef.current = playbackSpeed;
   useBaselineRef.current = useBaseline;
   milestoneViewRef.current = milestoneView;
   iterationRef.current = iteration;
+
+  /** Resets the main env (and every Arena lane) to t = 0 with no interpolation across the jump. */
+  const resetAllEnvs = useCallback(() => {
+    const env = envRef.current;
+    if (env) {
+      obsRef.current = env.reset();
+      const f = env.getCurrentFrame();
+      frameRef.current = f;
+      prevFrameRef.current = f;
+    }
+    resetHoldRef.current = 0;
+    for (const lane of arenaLanesRef.current ?? []) {
+      lane.obs = lane.env.reset();
+      lane.frame = lane.env.getCurrentFrame();
+      lane.prevFrame = lane.frame;
+    }
+  }, []);
+
+  /** Leaves Evolution Story / 3-Algo Arena so a manual policy choice takes over the main env. */
+  const exitShowModes = useCallback(() => {
+    storyRef.current = null;
+    arenaLanesRef.current = null;
+    setStoryActive(false);
+    setArenaActive(false);
+  }, []);
 
   const showToast = useCallback((message: string) => {
     setToast(message);
@@ -152,20 +208,8 @@ export function App() {
         envRef.current = nextEnv;
         prev?.dispose();
 
-        const initObs = nextEnv.reset();
-        obsRef.current = initObs;
-        resetHoldRef.current = 0;
-        const initialFrame = nextEnv.getCurrentFrame();
-        frameRef.current = initialFrame;
+        resetAllEnvs();
         setGeomSpecs(nextEnv.getGeomSpecs());
-        setHud({
-          distance: initialFrame.distance,
-          speed: Math.hypot(initialFrame.torsoVel[0], initialFrame.torsoVel[1]),
-          returnScore: initialFrame.returnScore,
-          iteration: iterationRef.current,
-          alive: initialFrame.alive,
-          time: initialFrame.time,
-        });
       } catch (err) {
         if (!disposed) {
           showToast(`MuJoCo init error: ${err instanceof Error ? err.message : String(err)}`);
@@ -178,7 +222,7 @@ export function App() {
     return () => {
       disposed = true;
     };
-  }, [envKey, showToast]);
+  }, [envKey, resetAllEnvs, showToast]);
 
   // Dispose live env & WebWorker on unmount
   useEffect(() => {
@@ -219,78 +263,138 @@ export function App() {
     };
   }, []);
 
-  // Main-thread 60fps fixed-timestep physics loop (CONTROL_DT = 0.016, dt <= 0.05, max 3 substeps)
-  useEffect(() => {
-    let rafId = 0;
-    let lastTs = performance.now();
-    let accumulator = 0;
-    let lastHudSync = 0;
+  /** Only the plain champion view may hot-swap in a freshly trained champion. */
+  const canAdoptChampion = (): boolean =>
+    !useBaselineRef.current && !milestoneViewRef.current && !storyRef.current && !arenaLanesRef.current;
 
-    const tick = (ts: number) => {
-      rafId = requestAnimationFrame(tick);
-      const frameDt = Math.min(0.05, Math.max(0, (ts - lastTs) / 1000));
-      lastTs = ts;
-
+  /**
+   * Fixed-timestep physics tick (CONTROL_DT = 16 ms) driven by the 3D stage's single RAF loop right
+   * before renderer.render(). Never touches React state: the stage interpolates prev -> curr frames
+   * with interpAlphaRef and writes the HUD straight into the DOM.
+   */
+  const handleSimTick = useCallback(
+    (frameDtSeconds: number) => {
       const env = envRef.current;
       if (!env) return;
-
-      accumulator += frameDt;
+      const episodeSeconds = configRef.current.episodeSeconds;
+      let accumulator = simAccumulatorRef.current + Math.min(0.05, frameDtSeconds) * playbackSpeedRef.current;
       let steps = 0;
 
-      while (accumulator >= CONTROL_DT && steps < 3) {
+      while (accumulator >= CONTROL_DT && steps < MAX_STEPS_PER_FRAME) {
         accumulator -= CONTROL_DT;
         steps += 1;
+        prevFrameRef.current = frameRef.current;
+        const lanes = arenaLanesRef.current;
+        if (lanes) for (const lane of lanes) lane.prevFrame = lane.frame;
 
-        const episodeDone = !env.isAlive || env.time >= configRef.current.episodeSeconds;
-        if (episodeDone) {
+        // Evolution Story: advance the chapter clock; a new chapter swaps in its milestone policy.
+        const story = storyRef.current;
+        if (story) {
+          story.elapsed += CONTROL_DT;
+          const stage = story.stages[story.index];
+          if (stage && story.elapsed >= stage.durationSec) {
+            story.index = (story.index + 1) % story.stages.length;
+            story.elapsed = 0;
+            activeGenomeRef.current = story.stages[story.index].genome;
+            resetAllEnvs();
+            continue;
+          }
+        }
+
+        const mainDone = isEpisodeDone(env, episodeSeconds);
+        const lanesDone = !lanes || lanes.every((l) => isEpisodeDone(l.env, episodeSeconds));
+        if (mainDone && lanesDone) {
           resetHoldRef.current += CONTROL_DT;
-          if (resetHoldRef.current >= 0.85) {
+          if (resetHoldRef.current >= EPISODE_RESET_HOLD) {
             // Smoothly adopt newly arrived champion at episode boundary
-            if (pendingChampionRef.current && !useBaselineRef.current && !milestoneViewRef.current) {
+            if (pendingChampionRef.current && canAdoptChampion()) {
               activeGenomeRef.current = pendingChampionRef.current;
               pendingChampionRef.current = null;
             }
-            obsRef.current = env.reset();
-            resetHoldRef.current = 0;
-            frameRef.current = env.getCurrentFrame();
+            resetAllEnvs();
           }
           continue;
         }
 
-        const genome = activeGenomeRef.current;
-        const obs = obsRef.current;
-        const fwd = forwardPolicy(
-          genome.weights,
-          genome.layerSizes,
-          obs,
-          genome.obsMean,
-          genome.obsStd,
-        );
-        const res = env.step(fwd.actions, { hidden1: fwd.hidden1, hidden2: fwd.hidden2 });
-        frameRef.current = res.frame;
-        obsRef.current = res.frame.observations;
+        if (!mainDone) {
+          const frame = stepWithPolicy(env, activeGenomeRef.current, obsRef.current);
+          frameRef.current = frame;
+          obsRef.current = frame.observations;
+        }
+        if (lanes) {
+          for (const lane of lanes) {
+            if (isEpisodeDone(lane.env, episodeSeconds)) continue;
+            const frame = stepWithPolicy(lane.env, lane.genome, lane.obs);
+            lane.frame = frame;
+            lane.obs = frame.observations;
+          }
+        }
       }
 
-      // Cap residual accumulator so background tab wakeups stay smooth
-      if (accumulator > CONTROL_DT * 3) accumulator = 0;
+      // Drop residual backlog (background-tab wakeups) instead of fast-forwarding.
+      if (accumulator > CONTROL_DT * MAX_STEPS_PER_FRAME) accumulator = 0;
+      simAccumulatorRef.current = accumulator;
+      interpAlphaRef.current = Math.max(0, Math.min(1, accumulator / CONTROL_DT));
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [resetAllEnvs],
+  );
 
-      if (ts - lastHudSync >= 85 && frameRef.current) {
-        lastHudSync = ts;
-        const f = frameRef.current;
-        setHud({
-          distance: f.distance,
-          speed: Math.max(0, f.torsoVel[0]),
-          returnScore: f.returnScore,
-          iteration: iterationRef.current,
-          alive: f.alive,
-          time: f.time,
+  // Evolution Story: (re)build the 4 chapters from the current robot's real baked milestones
+  useEffect(() => {
+    if (!storyActive) return;
+    const stages = buildEvolutionStory(TRAINED_PRESETS_3D[config.robot]);
+    storyRef.current = { stages, index: 0, elapsed: 0 };
+    activeGenomeRef.current = stages[0].genome;
+    pendingChampionRef.current = null;
+    resetAllEnvs();
+    return () => {
+      storyRef.current = null;
+    };
+  }, [storyActive, config.robot, resetAllEnvs]);
+
+  // 3-Algo Arena: 2 extra MujocoRobotEnv lanes (ARS + OpenAI ES) beside the main Sep-CMA-ES env.
+  // Rebuilt on robot / terrain / gravity changes; the extra envs are disposed on exit or rebuild.
+  useEffect(() => {
+    if (!arenaActive) return;
+    let disposed = false;
+    const created: MujocoRobotEnv[] = [];
+    const cfg = configRef.current;
+    const robot = cfg.robot;
+
+    const boot = async () => {
+      try {
+        const sideLanes = ALGO_ARENA_LANES.filter((l) => l.algorithm !== ARENA_MAIN_ALGORITHM);
+        for (let i = 0; i < sideLanes.length; i++) {
+          const env = await MujocoRobotEnv.createAbortable(cfg, () => disposed);
+          if (!env) return;
+          if (disposed) {
+            env.dispose();
+            return;
+          }
+          created.push(env);
+        }
+        arenaLanesRef.current = sideLanes.map((lane, i) => {
+          const env = created[i];
+          const obs = env.reset();
+          const frame = env.getCurrentFrame();
+          return { ...lane, env, genome: ALGO_PRESETS_3D[robot][lane.algorithm], obs, frame, prevFrame: frame };
         });
+        activeGenomeRef.current = ALGO_PRESETS_3D[robot][ARENA_MAIN_ALGORITHM];
+        pendingChampionRef.current = null;
+        resetAllEnvs();
+      } catch (err) {
+        if (!disposed) showToast(`Arena init error: ${err instanceof Error ? err.message : String(err)}`);
       }
     };
+    void boot();
 
-    rafId = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(rafId);
-  }, []);
+    return () => {
+      disposed = true;
+      arenaLanesRef.current = null;
+      for (const env of created) env.dispose();
+    };
+  }, [arenaActive, envKey, resetAllEnvs, showToast]);
 
   // Apply snapshot updates from RLWorkerClient
   const applyWorkerSnapshot = useCallback(
@@ -314,7 +418,7 @@ export function App() {
       setMilestones(snap.milestones);
       setIteration(snap.iteration);
 
-      if (!useBaselineRef.current && !milestoneViewRef.current) {
+      if (canAdoptChampion()) {
         if (adoptImmediately) {
           activeGenomeRef.current = snap.champion;
           pendingChampionRef.current = null;
@@ -371,6 +475,7 @@ export function App() {
   );
 
   const handleLoadPreset = useCallback(async () => {
+    exitShowModes();
     const gen = ++snapshotGenRef.current;
     ++trainLoopTokenRef.current;
     trainingRef.current = false;
@@ -390,11 +495,7 @@ export function App() {
     bestReturnRef.current = preset.champion.returnScore;
     activeGenomeRef.current = preset.champion;
 
-    if (envRef.current) {
-      obsRef.current = envRef.current.reset();
-      resetHoldRef.current = 0;
-      frameRef.current = envRef.current.getCurrentFrame();
-    }
+    resetAllEnvs();
     studioSfx.playPresetLoaded();
     showToast(`Loaded ${ROBOT_META_3D[robot].name} Champion`);
 
@@ -413,9 +514,10 @@ export function App() {
         }
       }
     }
-  }, [applyWorkerSnapshot, showToast]);
+  }, [applyWorkerSnapshot, exitShowModes, resetAllEnvs, showToast]);
 
   const handleToggleBaseline = useCallback(() => {
+    exitShowModes();
     const next = !useBaselineRef.current;
     setUseBaseline(next);
     setMilestoneView(null);
@@ -424,30 +526,23 @@ export function App() {
     const preset = TRAINED_PRESETS_3D[configRef.current.robot];
     activeGenomeRef.current = next ? preset.baseline : champion;
 
-    if (envRef.current) {
-      obsRef.current = envRef.current.reset();
-      resetHoldRef.current = 0;
-      frameRef.current = envRef.current.getCurrentFrame();
-    }
+    resetAllEnvs();
     showToast(next ? 'Comparing Gen 1 Baseline (Untrained)' : 'Restored Champion Policy');
-  }, [champion, showToast]);
+  }, [champion, exitShowModes, resetAllEnvs, showToast]);
 
   const handleSelectMilestone = useCallback(
     (genome: PolicyGenome3D, label: string) => {
+      exitShowModes();
       const isChamp = genome.id === champion.id;
       setUseBaseline(false);
       setMilestoneView(isChamp ? null : { genome, label });
       pendingChampionRef.current = null;
       activeGenomeRef.current = genome;
 
-      if (envRef.current) {
-        obsRef.current = envRef.current.reset();
-        resetHoldRef.current = 0;
-        frameRef.current = envRef.current.getCurrentFrame();
-      }
+      resetAllEnvs();
       showToast(`Playing ${label} (${genome.distance.toFixed(2)} m)`);
     },
-    [champion.id, showToast],
+    [champion.id, exitShowModes, resetAllEnvs, showToast],
   );
 
   // Asynchronous Train Live loop inside WebWorker (zero main-thread jank)
@@ -456,7 +551,7 @@ export function App() {
       trainingRef.current = false;
       ++trainLoopTokenRef.current;
       setIsTraining(false);
-      if (pendingChampionRef.current && !useBaselineRef.current && !milestoneViewRef.current) {
+      if (pendingChampionRef.current && canAdoptChampion()) {
         activeGenomeRef.current = pendingChampionRef.current;
         pendingChampionRef.current = null;
       }
@@ -466,6 +561,7 @@ export function App() {
     const worker = workerRef.current;
     if (!worker) return;
 
+    exitShowModes();
     const token = ++trainLoopTokenRef.current;
     const startGen = snapshotGenRef.current;
     trainingRef.current = true;
@@ -496,7 +592,7 @@ export function App() {
       }
     };
     void loop();
-  }, [applyWorkerSnapshot, showToast]);
+  }, [applyWorkerSnapshot, exitShowModes, showToast]);
 
   const handleTurboBurst = useCallback(async () => {
     const worker = workerRef.current;
@@ -535,14 +631,16 @@ export function App() {
 
   const handleResetEpisode = useCallback(() => {
     if (!envRef.current) return;
-    if (pendingChampionRef.current && !useBaselineRef.current && !milestoneViewRef.current) {
+    if (pendingChampionRef.current && canAdoptChampion()) {
       activeGenomeRef.current = pendingChampionRef.current;
       pendingChampionRef.current = null;
     }
-    obsRef.current = envRef.current.reset();
-    resetHoldRef.current = 0;
-    frameRef.current = envRef.current.getCurrentFrame();
-  }, []);
+    if (storyRef.current) {
+      storyRef.current.elapsed = 0;
+    }
+    resetAllEnvs();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [resetAllEnvs]);
 
   const handleResetTraining = useCallback(async () => {
     const gen = ++snapshotGenRef.current;
@@ -561,11 +659,7 @@ export function App() {
       if (gen !== snapshotGenRef.current) return;
       bestReturnRef.current = -Infinity;
       applyWorkerSnapshot(res.snapshot, true);
-      if (envRef.current) {
-        obsRef.current = envRef.current.reset();
-        resetHoldRef.current = 0;
-        frameRef.current = envRef.current.getCurrentFrame();
-      }
+      resetAllEnvs();
       showToast('Reset RL trainer to fresh Xavier policy');
     } catch (err) {
       if (gen === snapshotGenRef.current) {
@@ -576,7 +670,7 @@ export function App() {
         setWorkerBusy(false);
       }
     }
-  }, [applyWorkerSnapshot, showToast]);
+  }, [applyWorkerSnapshot, resetAllEnvs, showToast]);
 
   const handleConfigPatch = useCallback((patch: Partial<RL3DConfig>) => {
     if (patch.terrain !== undefined || patch.gravity !== undefined || patch.episodeSeconds !== undefined) {
@@ -647,6 +741,7 @@ export function App() {
         return;
       }
 
+      exitShowModes();
       const gen = ++snapshotGenRef.current;
       ++trainLoopTokenRef.current;
       trainingRef.current = false;
@@ -685,18 +780,61 @@ export function App() {
       }
 
       if (gen !== snapshotGenRef.current) return;
-      if (envRef.current) {
-        obsRef.current = envRef.current.reset();
-        resetHoldRef.current = 0;
-        frameRef.current = envRef.current.getCurrentFrame();
-      }
+      resetAllEnvs();
       studioSfx.playPresetLoaded();
       showToast(`Imported policy (${genome.id})`);
     },
-    [applyWorkerSnapshot, showToast],
+    [applyWorkerSnapshot, exitShowModes, resetAllEnvs, showToast],
+  );
+
+  const handleToggleStory = useCallback(() => {
+    if (storyActive) {
+      storyRef.current = null;
+      setStoryActive(false);
+      activeGenomeRef.current = championRef.current;
+      resetAllEnvs();
+      showToast('Evolution Story stopped · Champion restored');
+      return;
+    }
+    arenaLanesRef.current = null;
+    setArenaActive(false);
+    setUseBaseline(false);
+    setMilestoneView(null);
+    setStoryActive(true);
+    studioSfx.playPresetLoaded();
+    showToast('Evolution Story: Gen 1 falls → learns → sprints');
+  }, [storyActive, resetAllEnvs, showToast]);
+
+  const handleToggleArena = useCallback(() => {
+    if (arenaActive) {
+      arenaLanesRef.current = null;
+      setArenaActive(false);
+      activeGenomeRef.current = championRef.current;
+      resetAllEnvs();
+      showToast('3-Algo Race closed');
+      return;
+    }
+    storyRef.current = null;
+    setStoryActive(false);
+    setUseBaseline(false);
+    setMilestoneView(null);
+    setArenaActive(true);
+    studioSfx.playPresetLoaded();
+    showToast('3-Algo Race: ARS V2-t vs Sep-CMA-ES vs OpenAI ES');
+  }, [arenaActive, resetAllEnvs, showToast]);
+
+  const captureFramePng = useCallback(
+    () => stageApiRef.current?.captureFramePng() ?? Promise.resolve(null),
+    [],
   );
 
   const policyBadge = useMemo(() => {
+    if (storyActive) {
+      return { label: 'Evolution Story · Fall → Learn → Sprint', tone: 'story' as const };
+    }
+    if (arenaActive) {
+      return { label: '3-Algo Race · Live MuJoCo', tone: 'arena' as const };
+    }
     if (useBaseline) {
       return { label: 'Gen 1 Baseline (Untrained)', tone: 'baseline' as const };
     }
@@ -710,7 +848,7 @@ export function App() {
       label: `Trained Champion · ${champion.distance.toFixed(2)} m`,
       tone: 'champion' as const,
     };
-  }, [useBaseline, milestoneView, isTraining, iteration, champion.distance]);
+  }, [storyActive, arenaActive, useBaseline, milestoneView, isTraining, iteration, champion.distance]);
 
   const activeLayerSizes = useMemo(
     () =>
@@ -828,8 +966,15 @@ export function App() {
           robot={config.robot}
           geomSpecs={geomSpecs}
           frameRef={frameRef}
+          prevFrameRef={prevFrameRef}
+          interpAlphaRef={interpAlphaRef}
           canvasRef={canvasRef}
-          hud={hud}
+          iterationRef={iterationRef}
+          stageApiRef={stageApiRef}
+          onSimTick={handleSimTick}
+          storyRef={storyRef}
+          arenaActive={arenaActive}
+          arenaLanesRef={arenaLanesRef}
           cameraMode={cameraMode}
           onCameraModeChange={setCameraMode}
           perturbTool={perturbTool}
@@ -848,6 +993,7 @@ export function App() {
           robot={config.robot}
           config={creatorConfig}
           canvasRef={canvasRef}
+          captureFramePng={captureFramePng}
           onChange={(patch) => setCreatorConfig((prev) => ({ ...prev, ...patch }))}
           onStatusToast={showToast}
         />
@@ -860,6 +1006,12 @@ export function App() {
           burstProgress={burstProgress}
           useBaseline={useBaseline}
           workerBusy={workerBusy}
+          storyActive={storyActive}
+          arenaActive={arenaActive}
+          playbackSpeed={playbackSpeed}
+          onToggleStory={handleToggleStory}
+          onToggleArena={handleToggleArena}
+          onPlaybackSpeedChange={setPlaybackSpeed}
           onLoadPreset={() => void handleLoadPreset()}
           onToggleBaseline={handleToggleBaseline}
           onToggleTrainLive={handleToggleTrainLive}

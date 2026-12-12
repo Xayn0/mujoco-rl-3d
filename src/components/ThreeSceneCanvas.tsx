@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState, type RefObject } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import {
   ROBOT_META_3D,
   type CameraMode3D,
@@ -10,29 +11,55 @@ import {
   type RobotId3D,
   type SimFrame3D,
 } from '../types/rl3d';
-import { Camera, Crosshair, Flame, Hand, Orbit, Sparkles, Video } from 'lucide-react';
+import { ALGO_ARENA_LANES, ARENA_MAIN_ALGORITHM, rankArenaLanes, type ArenaLaneView } from '../rl/algoArena';
+import type { EvolutionStoryRuntime } from '../rl/evolutionStory';
+import {
+  MAX_HULL_VERTS,
+  STORY_BANNER_HEIGHT,
+  STORY_BANNER_WIDTH,
+  buildGeomGeometry,
+  buildGeomMaterial,
+  computeConvexHull2D,
+  createBlueprintFloorTexture,
+  createContactShadowTexture,
+  createDistanceLabelTexture,
+  createNameTagTexture,
+  drawStoryBanner,
+  isBrightRgba,
+  isPointInsideConvexPolygon,
+  storyAccent,
+} from './stage/sceneHelpers';
+import { Camera, Crosshair, Flame, Hand, Orbit, Sparkles, Trophy, Video } from 'lucide-react';
 
-export interface HudTelemetrySnapshot {
-  distance: number;
-  speed: number;
-  returnScore: number;
-  iteration: number;
-  alive: boolean;
-  time: number;
+/** Imperative stage handle: synchronous render + PNG capture with preserveDrawingBuffer disabled. */
+export interface StageApi {
+  captureFramePng: () => Promise<Blob | null>;
+  renderNow: () => void;
 }
 
 export interface ThreeSceneCanvasProps {
   robot: RobotId3D;
   geomSpecs: GeomVisualSpec[];
+  /** Latest physics frame (curr). */
   frameRef: RefObject<SimFrame3D | null>;
+  /** Physics frame one control step before `frameRef` (prev) for render interpolation. */
+  prevFrameRef: RefObject<SimFrame3D | null>;
+  /** accumulator / CONTROL_DT in [0, 1]: blend factor between prev and curr. */
+  interpAlphaRef: RefObject<number>;
   canvasRef: RefObject<HTMLCanvasElement | null>;
-  hud: HudTelemetrySnapshot;
+  iterationRef: RefObject<number>;
+  stageApiRef: RefObject<StageApi | null>;
+  /** Advances physics; called exactly once per animation frame right before renderer.render(). */
+  onSimTick: (frameDtSeconds: number) => void;
+  storyRef: RefObject<EvolutionStoryRuntime | null>;
+  arenaActive: boolean;
+  arenaLanesRef: RefObject<ArenaLaneView[] | null>;
   cameraMode: CameraMode3D;
   onCameraModeChange: (mode: CameraMode3D) => void;
   perturbTool: PerturbTool3D;
   onPerturbToolChange: (tool: PerturbTool3D) => void;
   creatorConfig: CreatorConfig3D;
-  policyBadge: { label: string; tone: 'champion' | 'baseline' | 'milestone' | 'training' };
+  policyBadge: { label: string; tone: 'champion' | 'baseline' | 'milestone' | 'training' | 'story' | 'arena' };
   isTraining: boolean;
   shockwaveTrigger: number;
   onFireBall: (origin: [number, number, number], target: [number, number, number]) => void;
@@ -44,6 +71,25 @@ interface GeomMeshRecord {
   spec: GeomVisualSpec;
   mesh: THREE.Mesh;
   material: THREE.MeshStandardMaterial;
+  glowColor: THREE.Color;
+  glowIntensity: number;
+}
+
+/** One rendered robot (+ optional terrain copy) driven by a MuJoCo frame stream. */
+interface RobotRig {
+  group: THREE.Group;
+  records: GeomMeshRecord[];
+  ledMaterial: THREE.MeshStandardMaterial;
+  shadowMaterial: THREE.MeshBasicMaterial;
+  shadow: THREE.Mesh;
+  owned: Array<{ dispose: () => void }>;
+}
+
+interface LaneRig {
+  algorithm: ArenaLaneView['algorithm'];
+  color: THREE.Color;
+  rig: RobotRig;
+  tag: THREE.Sprite | null;
 }
 
 interface ShockwaveSlot {
@@ -53,290 +99,321 @@ interface ShockwaveSlot {
   age: number;
 }
 
+interface SharedRigAssets {
+  knuckleGeo: THREE.SphereGeometry;
+  knuckleMat: THREE.MeshStandardMaterial;
+  shadowGeo: THREE.PlaneGeometry;
+  shadowTex: THREE.Texture | null;
+  /** Studio IBL applied per robot material (scene.environment would also light up the dark floor). */
+  envMap: THREE.Texture | null;
+}
+
+const ROBOT_ENV_INTENSITY = 0.38;
+
 const FORCE_POOL_SIZE = 16;
 const TRAIL_MAX_POINTS = 240;
 const SHOCKWAVE_POOL_SIZE = 6;
 const SHOCKWAVE_DURATION = 0.58;
-const MAX_HULL_VERTS = 16;
+const HUD_INTERVAL_MS = 66;
+const TELEPORT_SQ = 0.75 * 0.75;
+const RUNWAY_LIGHTS_PER_SIDE = 44;
+const MAX_PIXEL_RATIO = 1.5;
 
 const POS_TORQUE_COLOR = new THREE.Color(0x22d3ee);
 const NEG_TORQUE_COLOR = new THREE.Color(0xf43f5e);
 const SUPPORT_SAFE_COLOR = new THREE.Color(0x10b981);
 const SUPPORT_WARN_COLOR = new THREE.Color(0xf59e0b);
+const LED_ALERT_COLOR = new THREE.Color(0xf43f5e);
+const STUDIO_LED_COLOR = new THREE.Color(0x22d3ee);
+const MAIN_LANE = ALGO_ARENA_LANES.find((l) => l.algorithm === ARENA_MAIN_ALGORITHM)!;
+const SHADOW_FOOTPRINT: Record<RobotId3D, number> = { quadruped3d: 0.95, ant3d: 1.25, humanoid3d: 0.62 };
 
-function createBlueprintFloorTexture(): THREE.CanvasTexture | null {
-  try {
-    const size = 512;
-    const texCanvas = document.createElement('canvas');
-    texCanvas.width = size;
-    texCanvas.height = size;
-    const ctx = texCanvas.getContext('2d');
-    if (!ctx) return null;
+const lerp = (a: number, b: number, t: number): number => a + (b - a) * t;
 
-    ctx.fillStyle = '#090e1c';
-    ctx.fillRect(0, 0, size, size);
-
-    // Subtle radial tile vignette for obsidian depth
-    const grad = ctx.createRadialGradient(size / 2, size / 2, 24, size / 2, size / 2, size * 0.72);
-    grad.addColorStop(0, 'rgba(30, 58, 138, 0.14)');
-    grad.addColorStop(1, 'rgba(6, 9, 19, 0.18)');
-    ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, size, size);
-
-    // Minor 0.25m subgrid
-    ctx.strokeStyle = 'rgba(56, 189, 248, 0.11)';
-    ctx.lineWidth = 1;
-    const subStep = size / 4;
-    for (let i = 1; i < 4; i++) {
-      const p = i * subStep + 0.5;
-      ctx.beginPath();
-      ctx.moveTo(p, 0);
-      ctx.lineTo(p, size);
-      ctx.stroke();
-      ctx.beginPath();
-      ctx.moveTo(0, p);
-      ctx.lineTo(size, p);
-      ctx.stroke();
-    }
-
-    // Major 1m blueprint grid border
-    ctx.strokeStyle = 'rgba(34, 211, 238, 0.34)';
-    ctx.lineWidth = 2;
-    ctx.strokeRect(1, 1, size - 2, size - 2);
-
-    // Corner intersection crosshair ticks
-    ctx.fillStyle = 'rgba(103, 232, 249, 0.7)';
-    ctx.fillRect(0, 0, 10, 2);
-    ctx.fillRect(0, 0, 2, 10);
-
-    const texture = new THREE.CanvasTexture(texCanvas);
-    texture.wrapS = THREE.RepeatWrapping;
-    texture.wrapT = THREE.RepeatWrapping;
-    texture.repeat.set(160, 160);
-    texture.anisotropy = 8;
-    texture.colorSpace = THREE.SRGBColorSpace;
-    return texture;
-  } catch {
-    return null;
-  }
+/** True when prev -> curr is one continuous physics step chain (no reset / env swap in between). */
+function canInterpolate(prev: SimFrame3D | null, curr: SimFrame3D): prev is SimFrame3D {
+  return (
+    prev !== null &&
+    prev !== curr &&
+    prev.geomPositions.length === curr.geomPositions.length &&
+    prev.geomQuaternions.length === curr.geomQuaternions.length &&
+    curr.step > prev.step &&
+    curr.step - prev.step <= 4
+  );
 }
 
-function createDistanceLabelTexture(meters: number): THREE.CanvasTexture | null {
-  try {
-    const c = document.createElement('canvas');
-    c.width = 256;
-    c.height = 96;
-    const ctx = c.getContext('2d');
-    if (!ctx) return null;
-    ctx.clearRect(0, 0, c.width, c.height);
-    ctx.fillStyle = 'rgba(6, 182, 212, 0.14)';
-    ctx.strokeStyle = 'rgba(34, 211, 238, 0.65)';
-    ctx.lineWidth = 3;
-    ctx.fillRect(8, 12, c.width - 16, c.height - 24);
-    ctx.strokeRect(8, 12, c.width - 16, c.height - 24);
-    ctx.fillStyle = '#67e8f9';
-    ctx.font = '700 44px Inter, ui-sans-serif, system-ui, sans-serif';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(`${meters}m`, c.width / 2, c.height / 2 + 2);
-    const tex = new THREE.CanvasTexture(c);
-    tex.colorSpace = THREE.SRGBColorSpace;
-    return tex;
-  } catch {
-    return null;
-  }
+function setText(el: HTMLElement | null, text: string): void {
+  if (el && el.textContent !== text) el.textContent = text;
 }
 
-function buildGeomGeometry(spec: GeomVisualSpec): THREE.BufferGeometry {
-  const [sx, sy, sz] = spec.size;
-  switch (spec.shape) {
-    case 'capsule':
-      return new THREE.CapsuleGeometry(Math.max(0.01, sx), Math.max(0.01, sy * 2), 10, 18).rotateX(Math.PI / 2);
-    case 'cylinder':
-      return new THREE.CylinderGeometry(Math.max(0.01, sx), Math.max(0.01, sx), Math.max(0.01, sy * 2), 18).rotateX(
-        Math.PI / 2,
-      );
-    case 'sphere':
-      return new THREE.SphereGeometry(Math.max(0.01, sx), 20, 16);
-    case 'box':
-    default:
-      return new THREE.BoxGeometry(
-        Math.max(0.01, sx * 2),
-        Math.max(0.01, sy * 2),
-        Math.max(0.01, sz * 2),
-      );
-  }
+interface HudEls {
+  distance: HTMLSpanElement | null;
+  speed: HTMLSpanElement | null;
+  returnScore: HTMLSpanElement | null;
+  iteration: HTMLSpanElement | null;
+  status: HTMLSpanElement | null;
 }
 
-function buildGeomMaterial(spec: GeomVisualSpec): THREE.MeshStandardMaterial {
-  if (spec.role === 'sensor') {
-    return new THREE.MeshStandardMaterial({
-      color: 0x38bdf8,
-      metalness: 0.25,
-      roughness: 0.14,
-      emissive: 0x22d3ee,
-      emissiveIntensity: 1.55,
-    });
-  }
-  if (spec.role === 'torso') {
-    return new THREE.MeshStandardMaterial({
-      color: 0x253248,
-      metalness: 0.76,
-      roughness: 0.26,
-      emissive: 0x0ea5e9,
-      emissiveIntensity: 0.12,
-    });
-  }
-  if (spec.role === 'foot') {
-    return new THREE.MeshStandardMaterial({
-      color: 0x10b981,
-      metalness: 0.42,
-      roughness: 0.34,
-      emissive: 0x10b981,
-      emissiveIntensity: 0.55,
-    });
-  }
-  if (spec.role === 'ball') {
-    return new THREE.MeshStandardMaterial({
-      color: 0xf97316,
-      metalness: 0.62,
-      roughness: 0.2,
-      emissive: 0xff4500,
-      emissiveIntensity: 1.35,
-    });
-  }
-  if (spec.role === 'obstacle') {
-    return new THREE.MeshStandardMaterial({
-      color: 0x334155,
-      metalness: 0.56,
-      roughness: 0.32,
-      emissive: 0x0284c7,
-      emissiveIntensity: 0.18,
-    });
-  }
-  // Actuated or structural limb
-  const baseColor =
-    spec.actuatorIndex !== undefined
-      ? 0x64748b
-      : new THREE.Color(spec.rgba[0], spec.rgba[1], spec.rgba[2]).getHex();
-  return new THREE.MeshStandardMaterial({
-    color: baseColor,
-    metalness: 0.72,
-    roughness: 0.28,
-    emissive: 0x06b6d4,
-    emissiveIntensity: 0.1,
+/** Writes the 4 telemetry readouts straight into the DOM (no React state, no re-render). */
+function writeHud(els: HudEls, frame: SimFrame3D | null, iteration: number): void {
+  setText(els.distance, `${(frame?.distance ?? 0).toFixed(2)} m`);
+  setText(els.speed, `${Math.max(0, frame?.torsoVel[0] ?? 0).toFixed(2)} m/s`);
+  setText(els.returnScore, (frame?.returnScore ?? 0).toFixed(1));
+  setText(els.iteration, `#${iteration}`);
+  setText(els.status, frame && !frame.alive ? 'Resetting…' : 'Stable');
+}
+
+interface LeaderboardRowEls {
+  row: HTMLDivElement | null;
+  label: HTMLSpanElement | null;
+  distance: HTMLSpanElement | null;
+}
+
+function writeLeaderboard(
+  rows: LeaderboardRowEls[],
+  mainFrame: SimFrame3D | null,
+  lanes: ArenaLaneView[] | null,
+): void {
+  const entries = ALGO_ARENA_LANES.map((lane) => {
+    if (lane.algorithm === ARENA_MAIN_ALGORITHM) return { algorithm: lane.algorithm, distance: mainFrame?.distance ?? 0 };
+    const view = lanes?.find((l) => l.algorithm === lane.algorithm);
+    return { algorithm: lane.algorithm, distance: view?.frame?.distance ?? 0 };
+  });
+  const standings = rankArenaLanes(entries);
+  const medals = ['1st', '2nd', '3rd'];
+  standings.forEach((s, i) => {
+    const r = rows[i];
+    if (!r) return;
+    setText(r.label, `${medals[i] ?? `${i + 1}th`}  ${s.label}`);
+    setText(r.distance, `${s.distance.toFixed(2)} m`);
+    if (r.row && r.row.style.color !== s.color) r.row.style.color = s.color;
   });
 }
 
-function cross2(ox: number, oy: number, ax: number, ay: number, bx: number, by: number): number {
-  return (ax - ox) * (by - oy) - (ay - oy) * (bx - ox);
+function createRobotRig(
+  specs: GeomVisualSpec[],
+  robot: RobotId3D,
+  shared: SharedRigAssets,
+  opts: { includeBalls: boolean; tint?: THREE.Color },
+): RobotRig {
+  const group = new THREE.Group();
+  const records: GeomMeshRecord[] = [];
+  const owned: Array<{ dispose: () => void }> = [];
+
+  const ledMaterial = new THREE.MeshStandardMaterial({
+    color: 0x0b1220,
+    metalness: 0.2,
+    roughness: 0.2,
+    emissive: opts.tint ?? STUDIO_LED_COLOR,
+    emissiveIntensity: 1.6,
+    toneMapped: false,
+  });
+  owned.push(ledMaterial);
+
+  let primaryTorso: GeomMeshRecord | null = null;
+  for (const spec of specs) {
+    if (spec.shape === 'plane' || spec.role === 'ground') continue;
+    if (spec.role === 'ball' && !opts.includeBalls) continue;
+    const geometry = buildGeomGeometry(spec);
+    const material = buildGeomMaterial(spec);
+    if (shared.envMap && spec.role !== 'obstacle') {
+      material.envMap = shared.envMap;
+      material.envMapIntensity = ROBOT_ENV_INTENSITY;
+    }
+    if (opts.tint && (spec.role === 'torso' || spec.role === 'sensor')) {
+      material.emissive.copy(opts.tint);
+      material.emissiveIntensity = spec.role === 'sensor' ? 1.6 : isBrightRgba(spec.rgba) ? 0.16 : 0.3;
+    }
+    const mesh = new THREE.Mesh(geometry, material);
+    mesh.castShadow = spec.role !== 'sensor' && spec.role !== 'obstacle';
+    mesh.receiveShadow = true;
+    if (spec.role === 'ball') mesh.visible = false;
+
+    // Metallic spherical knuckle at every capsule limb's proximal (joint) end.
+    if (spec.role === 'limb' && spec.shape === 'capsule') {
+      const knuckle = new THREE.Mesh(shared.knuckleGeo, shared.knuckleMat);
+      const r = Math.max(0.02, spec.size[0] * 1.24);
+      knuckle.scale.setScalar(r);
+      knuckle.position.set(0, 0, -spec.size[1]);
+      knuckle.castShadow = true;
+      mesh.add(knuckle);
+    }
+
+    group.add(mesh);
+    const rec: GeomMeshRecord = {
+      spec,
+      mesh,
+      material,
+      glowColor: material.emissive.clone(),
+      glowIntensity: material.emissiveIntensity,
+    };
+    records.push(rec);
+    if (spec.role === 'torso' && !primaryTorso) primaryTorso = rec;
+  }
+
+  // Glowing status LED strip on the primary torso shell.
+  if (primaryTorso) {
+    const [sx, sy, sz] = primaryTorso.spec.size;
+    const addLed = (geo: THREE.BufferGeometry, x: number, y: number, z: number) => {
+      owned.push(geo);
+      const led = new THREE.Mesh(geo, ledMaterial);
+      led.position.set(x, y, z);
+      primaryTorso!.mesh.add(led);
+    };
+    if (primaryTorso.spec.shape === 'box') {
+      const strip = () => new THREE.BoxGeometry(sx * 1.55, 0.016, 0.008);
+      addLed(strip(), 0, sy - 0.026, sz + 0.002);
+      addLed(strip(), 0, -(sy - 0.026), sz + 0.002);
+    } else if (primaryTorso.spec.shape === 'sphere') {
+      const z = sx * 0.74;
+      const ringR = Math.sqrt(Math.max(0, sx * sx - z * z)) + 0.004;
+      addLed(new THREE.TorusGeometry(ringR, 0.009, 8, 40), 0, 0, z);
+    } else {
+      // Capsule chest: horizontal band across the front.
+      addLed(new THREE.BoxGeometry(0.008, sx * 1.15, 0.016), sx + 0.002, 0, sy * 0.25);
+    }
+  }
+
+  // Soft dynamic contact-disc shadow under the torso.
+  const shadowMaterial = new THREE.MeshBasicMaterial({
+    color: 0x000000,
+    map: shared.shadowTex ?? undefined,
+    transparent: true,
+    opacity: shared.shadowTex ? 0.75 : 0.25,
+    depthWrite: false,
+  });
+  owned.push(shadowMaterial);
+  const shadow = new THREE.Mesh(shared.shadowGeo, shadowMaterial);
+  shadow.renderOrder = 1;
+  shadow.scale.setScalar(SHADOW_FOOTPRINT[robot]);
+  group.add(shadow);
+
+  return { group, records, ledMaterial, shadowMaterial, shadow, owned };
 }
+
+function disposeRobotRig(rig: RobotRig): void {
+  rig.group.removeFromParent();
+  for (const rec of rig.records) {
+    rec.mesh.geometry.dispose();
+    rec.material.dispose();
+  }
+  rig.records = [];
+  for (const d of rig.owned) d.dispose();
+  rig.owned = [];
+}
+
+const scratchQa = new THREE.Quaternion();
+const scratchQb = new THREE.Quaternion();
 
 /**
- * In-place 2D convex hull (Monotone Chain) writing up to MAX_HULL_VERTS points into outX / outY.
- * Zero per-frame heap allocations.
+ * Poses every geom of `rig` at alpha between prev and curr (lerp positions, hemisphere-corrected slerp
+ * rotations) and eases the torque glow. Writes the interpolated torso position into `outTorso`.
  */
-function computeConvexHull2D(
-  ptsX: Float32Array,
-  ptsY: Float32Array,
-  count: number,
-  idxScratch: Int32Array,
-  lowerScratch: Int32Array,
-  upperScratch: Int32Array,
-  outX: Float32Array,
-  outY: Float32Array,
-): number {
-  if (count <= 0) return 0;
-  for (let i = 0; i < count; i++) idxScratch[i] = i;
-  // Insertion sort (count <= 8 feet)
-  for (let i = 1; i < count; i++) {
-    const key = idxScratch[i];
-    const kx = ptsX[key];
-    const ky = ptsY[key];
-    let j = i - 1;
-    while (j >= 0) {
-      const pj = idxScratch[j];
-      if (ptsX[pj] > kx || (ptsX[pj] === kx && ptsY[pj] > ky)) {
-        idxScratch[j + 1] = pj;
-        j--;
-      } else {
-        break;
+function poseRobotRig(
+  rig: RobotRig,
+  prev: SimFrame3D | null,
+  curr: SimFrame3D,
+  alpha: number,
+  dt: number,
+  t: number,
+  ledColor: THREE.Color,
+  robot: RobotId3D,
+  outTorso: THREE.Vector3,
+): void {
+  const interp = canInterpolate(prev, curr);
+  const pos = curr.geomPositions;
+  const quat = curr.geomQuaternions;
+  const ppos = interp ? prev.geomPositions : pos;
+  const pquat = interp ? prev.geomQuaternions : quat;
+  const torques = curr.actuatorTorques;
+  const actions = curr.nnActions;
+  const glowK = 1 - Math.exp(-14 * dt);
+  const records = rig.records;
+
+  for (let i = 0; i < records.length; i++) {
+    const rec = records[i];
+    const g = rec.spec.geomIndex;
+    const p3 = g * 3;
+    const q4 = g * 4;
+    if (p3 + 2 >= pos.length || q4 + 3 >= quat.length) continue;
+
+    let gx = pos[p3];
+    let gy = pos[p3 + 1];
+    let gz = pos[p3 + 2];
+
+    if (rec.spec.role === 'ball') {
+      const visible = gz >= -1.0;
+      rec.mesh.visible = visible;
+      if (!visible) continue;
+    }
+
+    scratchQb.set(quat[q4 + 1], quat[q4 + 2], quat[q4 + 3], quat[q4]);
+    let blended = false;
+    if (interp && alpha < 1) {
+      const px = ppos[p3];
+      const py = ppos[p3 + 1];
+      const pz = ppos[p3 + 2];
+      const dx = gx - px;
+      const dy = gy - py;
+      const dz = gz - pz;
+      // Teleports (fired balls, resets) snap instead of streaking across the stage.
+      if (dx * dx + dy * dy + dz * dz < TELEPORT_SQ) {
+        gx = px + dx * alpha;
+        gy = py + dy * alpha;
+        gz = pz + dz * alpha;
+        scratchQa.set(pquat[q4 + 1], pquat[q4 + 2], pquat[q4 + 3], pquat[q4]);
+        // Canonical hemisphere: q and -q are the same rotation; take the short arc.
+        if (scratchQa.dot(scratchQb) < 0) scratchQa.set(-scratchQa.x, -scratchQa.y, -scratchQa.z, -scratchQa.w);
+        rec.mesh.quaternion.slerpQuaternions(scratchQa, scratchQb, alpha);
+        blended = true;
       }
     }
-    idxScratch[j + 1] = key;
-  }
+    if (!blended) rec.mesh.quaternion.copy(scratchQb);
+    rec.mesh.position.set(gx, gy, gz);
 
-  if (count <= 2) {
-    for (let i = 0; i < count; i++) {
-      outX[i] = ptsX[idxScratch[i]];
-      outY[i] = ptsY[idxScratch[i]];
-    }
-    return count;
-  }
-
-  let lLen = 0;
-  for (let i = 0; i < count; i++) {
-    const p = idxScratch[i];
-    while (lLen >= 2) {
-      const a = lowerScratch[lLen - 2];
-      const b = lowerScratch[lLen - 1];
-      if (cross2(ptsX[a], ptsY[a], ptsX[b], ptsY[b], ptsX[p], ptsY[p]) <= 0) lLen--;
-      else break;
-    }
-    lowerScratch[lLen++] = p;
-  }
-
-  let uLen = 0;
-  for (let i = count - 1; i >= 0; i--) {
-    const p = idxScratch[i];
-    while (uLen >= 2) {
-      const a = upperScratch[uLen - 2];
-      const b = upperScratch[uLen - 1];
-      if (cross2(ptsX[a], ptsY[a], ptsX[b], ptsY[b], ptsX[p], ptsY[p]) <= 0) uLen--;
-      else break;
-    }
-    upperScratch[uLen++] = p;
-  }
-
-  let outLen = 0;
-  for (let i = 0; i < lLen - 1 && outLen < MAX_HULL_VERTS; i++) {
-    const p = lowerScratch[i];
-    outX[outLen] = ptsX[p];
-    outY[outLen] = ptsY[p];
-    outLen++;
-  }
-  for (let i = 0; i < uLen - 1 && outLen < MAX_HULL_VERTS; i++) {
-    const p = upperScratch[i];
-    outX[outLen] = ptsX[p];
-    outY[outLen] = ptsY[p];
-    outLen++;
-  }
-  return outLen;
-}
-
-function isPointInsideConvexPolygon(
-  px: number,
-  py: number,
-  hullX: Float32Array,
-  hullY: Float32Array,
-  n: number,
-): boolean {
-  if (n === 0) return false;
-  if (n === 1) return Math.hypot(px - hullX[0], py - hullY[0]) < 0.16;
-  if (n === 2) {
-    const dx = hullX[1] - hullX[0];
-    const dy = hullY[1] - hullY[0];
-    const len2 = dx * dx + dy * dy;
-    const t = len2 > 1e-6 ? Math.max(0, Math.min(1, ((px - hullX[0]) * dx + (py - hullY[0]) * dy) / len2)) : 0;
-    return Math.hypot(px - (hullX[0] + t * dx), py - (hullY[0] + t * dy)) < 0.16;
-  }
-  for (let i = 0; i < n; i++) {
-    const j = (i + 1) % n;
-    if (cross2(hullX[i], hullY[i], hullX[j], hullY[j], px, py) < -0.02) {
-      return false;
+    if (rec.spec.actuatorIndex !== undefined) {
+      const aIdx = rec.spec.actuatorIndex;
+      const tq = aIdx < torques.length ? torques[aIdx] : 0;
+      const actVal = aIdx < actions.length ? actions[aIdx] : 0;
+      const signedSignal = Math.abs(tq) > 0.05 ? tq : actVal;
+      const target = signedSignal >= 0 ? POS_TORQUE_COLOR : NEG_TORQUE_COLOR;
+      const mag = Math.min(1.55, 0.08 + Math.abs(actVal) * 0.75 + Math.min(0.75, Math.abs(tq) * 0.04));
+      rec.glowColor.lerp(target, glowK);
+      rec.glowIntensity += (mag - rec.glowIntensity) * glowK;
+      rec.material.emissive.copy(rec.glowColor);
+      rec.material.emissiveIntensity = rec.glowIntensity;
+    } else if (rec.spec.role === 'sensor') {
+      // Breathing visor.
+      rec.material.emissiveIntensity = 1.35 + 0.45 * Math.sin(t * 3.1);
     }
   }
-  return true;
+
+  const tp = curr.torsoPos;
+  if (interp && alpha < 1) {
+    const pp = prev.torsoPos;
+    const dx = tp[0] - pp[0];
+    const dy = tp[1] - pp[1];
+    const dz = tp[2] - pp[2];
+    if (dx * dx + dy * dy + dz * dz < TELEPORT_SQ) {
+      outTorso.set(lerp(pp[0], tp[0], alpha), lerp(pp[1], tp[1], alpha), lerp(pp[2], tp[2], alpha));
+    } else {
+      outTorso.set(tp[0], tp[1], tp[2]);
+    }
+  } else {
+    outTorso.set(tp[0], tp[1], tp[2]);
+  }
+
+  // Status LED: lane colour while healthy, pulsing red while the episode is resetting.
+  rig.ledMaterial.emissive.copy(curr.alive ? ledColor : LED_ALERT_COLOR);
+  rig.ledMaterial.emissiveIntensity = curr.alive ? 1.5 + 0.5 * Math.sin(t * 4.2) : 1.2 + 1.1 * Math.abs(Math.sin(t * 9));
+
+  // Contact disc: tighter and darker when the torso rides low, softer as it lifts.
+  const nominal = ROBOT_META_3D[robot].nominalTorsoZ;
+  const lift = Math.max(-0.3, Math.min(1.2, outTorso.z - nominal));
+  const s = SHADOW_FOOTPRINT[robot] * (1 + lift * 0.55);
+  rig.shadow.position.set(outTorso.x, outTorso.y, 0.004);
+  rig.shadow.scale.set(s, s * 0.82, 1);
+  rig.shadowMaterial.opacity = Math.max(0.12, Math.min(0.78, 0.72 - lift * 0.6));
 }
 
 const ASPECT_STAGE_CLASSES: Record<CreatorConfig3D['aspect'], string> = {
@@ -350,8 +427,15 @@ export function ThreeSceneCanvas({
   robot,
   geomSpecs,
   frameRef,
+  prevFrameRef,
+  interpAlphaRef,
   canvasRef,
-  hud,
+  iterationRef,
+  stageApiRef,
+  onSimTick,
+  storyRef,
+  arenaActive,
+  arenaLanesRef,
   cameraMode,
   onCameraModeChange,
   perturbTool,
@@ -367,36 +451,65 @@ export function ThreeSceneCanvas({
   const stageRef = useRef<HTMLDivElement | null>(null);
   const [webglUnavailable, setWebglUnavailable] = useState(false);
 
+  // HUD readouts written imperatively from the render loop (~15 Hz)
+  const hudDistanceRef = useRef<HTMLSpanElement | null>(null);
+  const hudSpeedRef = useRef<HTMLSpanElement | null>(null);
+  const hudReturnRef = useRef<HTMLSpanElement | null>(null);
+  const hudIterationRef = useRef<HTMLSpanElement | null>(null);
+  const hudStatusRef = useRef<HTMLSpanElement | null>(null);
+  const leaderRowRefs = useRef<LeaderboardRowEls[]>(
+    ALGO_ARENA_LANES.map(() => ({ row: null, label: null, distance: null })),
+  );
+
   // Refs synced from latest props for zero-rebind RAF & pointer handlers
   const cameraModeRef = useRef<CameraMode3D>(cameraMode);
   const perturbToolRef = useRef<PerturbTool3D>(perturbTool);
   const creatorConfigRef = useRef<CreatorConfig3D>(creatorConfig);
   const robotRef = useRef<RobotId3D>(robot);
+  const arenaActiveRef = useRef(arenaActive);
   const onFireBallRef = useRef(onFireBall);
   const onSpringTugRef = useRef(onSpringTug);
+  const onSimTickRef = useRef(onSimTick);
 
   cameraModeRef.current = cameraMode;
   perturbToolRef.current = perturbTool;
   creatorConfigRef.current = creatorConfig;
   robotRef.current = robot;
+  arenaActiveRef.current = arenaActive;
   onFireBallRef.current = onFireBall;
   onSpringTugRef.current = onSpringTug;
+  onSimTickRef.current = onSimTick;
+
+  const hudEls = (): HudEls => ({
+    distance: hudDistanceRef.current,
+    speed: hudSpeedRef.current,
+    returnScore: hudReturnRef.current,
+    iteration: hudIterationRef.current,
+    status: hudStatusRef.current,
+  });
 
   // Imperative handles into the Three.js scene
   const sceneBundleRef = useRef<{
-    renderer: THREE.WebGLRenderer;
-    scene: THREE.Scene;
-    camera: THREE.PerspectiveCamera;
-    controls: OrbitControls;
     mujocoRoot: THREE.Group;
-    geomGroup: THREE.Group;
-    geomRecords: GeomMeshRecord[];
+    shared: SharedRigAssets;
+    mainRig: RobotRig | null;
+    laneRigs: LaneRig[];
     triggerShockwave: (x: number, y: number) => void;
     resetTrail: () => void;
     tugTargetMj: [number, number, number] | null;
   } | null>(null);
 
   const prevShockTriggerRef = useRef(shockwaveTrigger);
+
+  // Populate HUD readouts synchronously on mount so they are never empty.
+  useLayoutEffect(() => {
+    writeHud(hudEls(), frameRef.current, iterationRef.current ?? 0);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useLayoutEffect(() => {
+    if (arenaActive) writeLeaderboard(leaderRowRefs.current, frameRef.current, arenaLanesRef.current);
+  }, [arenaActive, frameRef, arenaLanesRef]);
 
   // Trigger visual shockwave whenever a ball is fired (button or canvas click)
   useEffect(() => {
@@ -409,11 +522,27 @@ export function ThreeSceneCanvas({
     }
   }, [shockwaveTrigger, frameRef]);
 
-  // Mount Three.js engine ONCE with single ResizeObserver ([] deps)
+  // Mount Three.js engine ONCE with single ResizeObserver + the ONE unified sim/render RAF loop
   useEffect(() => {
     const canvas = canvasRef.current;
     const stage = stageRef.current;
     if (!canvas || !stage) return;
+
+    let rafId = 0;
+    let lastTs = performance.now();
+    let lastHudTs = -Infinity;
+
+    const tickSimAndHud = (ts: number): number => {
+      const rawDt = Math.max(0, (ts - lastTs) / 1000);
+      lastTs = ts;
+      onSimTickRef.current(rawDt);
+      if (ts - lastHudTs >= HUD_INTERVAL_MS) {
+        lastHudTs = ts;
+        writeHud(hudEls(), frameRef.current, iterationRef.current ?? 0);
+        if (arenaActiveRef.current) writeLeaderboard(leaderRowRefs.current, frameRef.current, arenaLanesRef.current);
+      }
+      return Math.min(0.05, Math.max(0.001, rawDt));
+    };
 
     let renderer: THREE.WebGLRenderer;
     try {
@@ -421,26 +550,68 @@ export function ThreeSceneCanvas({
         canvas,
         antialias: true,
         alpha: false,
-        preserveDrawingBuffer: true,
+        preserveDrawingBuffer: false,
         powerPreference: 'high-performance',
       });
     } catch {
+      // Headless / no-WebGL: keep physics + HUD alive on the same single RAF loop.
       setWebglUnavailable(true);
-      return;
+      stageApiRef.current = {
+        captureFramePng: () => Promise.resolve(null),
+        renderNow: () => {},
+      };
+      const headlessLoop = (ts: number) => {
+        rafId = requestAnimationFrame(headlessLoop);
+        tickSimAndHud(ts);
+      };
+      rafId = requestAnimationFrame(headlessLoop);
+      return () => {
+        cancelAnimationFrame(rafId);
+        stageApiRef.current = null;
+      };
     }
 
     setWebglUnavailable(false);
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.15;
     renderer.shadowMap.enabled = true;
-    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    renderer.shadowMap.type = THREE.PCFShadowMap;
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, MAX_PIXEL_RATIO));
+    // Manual clears so the cinematic overlay can be composited on top inside the same frame.
+    renderer.autoClear = false;
 
     const disposables: Array<{ dispose: () => void }> = [];
 
     const scene = new THREE.Scene();
     scene.background = new THREE.Color('#060913');
     scene.fog = new THREE.Fog('#060913', 14, 48);
+
+    // Dim studio IBL so brushed titanium, carbon and chrome knuckles read as real PBR metals.
+    // Skip expensive PMREM studio baking on CPU software WebGL (SwiftShader/llvmpipe) to keep CI fast.
+    let robotEnvMap: THREE.Texture | null = null;
+    try {
+      const gl = renderer.getContext();
+      const dbg = gl.getExtension('WEBGL_debug_renderer_info');
+      const glRenderer = String(
+        (dbg ? gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : null) || gl.getParameter(gl.RENDERER) || '',
+      );
+      const isSoftwareRenderer = /swiftshader|llvmpipe|software/i.test(glRenderer);
+      if (!isSoftwareRenderer) {
+        const pmrem = new THREE.PMREMGenerator(renderer);
+        const room = new RoomEnvironment();
+        const envTex = pmrem.fromScene(room, 0.04).texture;
+        room.traverse((o) => {
+          const mesh = o as THREE.Mesh;
+          mesh.geometry?.dispose();
+          (mesh.material as THREE.Material | undefined)?.dispose?.();
+        });
+        pmrem.dispose();
+        robotEnvMap = envTex;
+        disposables.push(envTex);
+      }
+    } catch {
+      // IBL is cosmetic; direct lights still render the scene.
+    }
 
     const initW = Math.max(1, stage.clientWidth || 720);
     const initH = Math.max(1, stage.clientHeight || 480);
@@ -453,7 +624,7 @@ export function ThreeSceneCanvas({
     controls.enableDamping = true;
     controls.dampingFactor = 0.07;
     controls.minDistance = 1.1;
-    controls.maxDistance = 14;
+    controls.maxDistance = 16;
     controls.maxPolarAngle = Math.PI * 0.49;
     controls.target.set(0.4, 0.45, 0);
     controls.enabled = cameraModeRef.current === 'orbit';
@@ -465,14 +636,15 @@ export function ThreeSceneCanvas({
     const keyLight = new THREE.DirectionalLight(0xf8fafc, 2.15);
     keyLight.position.set(4.5, 9.5, 6.0);
     keyLight.castShadow = true;
-    keyLight.shadow.mapSize.set(2048, 2048);
-    keyLight.shadow.camera.left = -8;
-    keyLight.shadow.camera.right = 8;
-    keyLight.shadow.camera.top = 8;
-    keyLight.shadow.camera.bottom = -8;
+    keyLight.shadow.mapSize.set(1024, 1024);
+    keyLight.shadow.camera.left = -6;
+    keyLight.shadow.camera.right = 6;
+    keyLight.shadow.camera.top = 6;
+    keyLight.shadow.camera.bottom = -6;
     keyLight.shadow.camera.near = 0.5;
     keyLight.shadow.camera.far = 28;
     keyLight.shadow.bias = -0.0005;
+    keyLight.shadow.radius = 3;
     scene.add(keyLight);
     scene.add(keyLight.target);
 
@@ -503,7 +675,6 @@ export function ThreeSceneCanvas({
     disposables.push(floorGeo, floorMat);
     const floorMesh = new THREE.Mesh(floorGeo, floorMat);
     floorMesh.receiveShadow = true;
-    floorMesh.position.set(0, 0, 0);
     mujocoRoot.add(floorMesh);
 
     // 5m glowing cyan distance gates & strips along +X up to 40m
@@ -556,9 +727,75 @@ export function ThreeSceneCanvas({
     runwayLine.position.set(22, 0, 0.004);
     mujocoRoot.add(runwayLine);
 
-    // Dynamic MuJoCo geoms container
-    const geomGroup = new THREE.Group();
-    mujocoRoot.add(geomGroup);
+    // Luminous runway accent lights: one instanced draw call, a soft light wave chasing along +X
+    const accentGeo = new THREE.BoxGeometry(0.16, 0.035, 0.012);
+    const accentMat = new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false });
+    disposables.push(accentGeo, accentMat);
+    const accentCount = RUNWAY_LIGHTS_PER_SIDE * 2;
+    const accentLights = new THREE.InstancedMesh(accentGeo, accentMat, accentCount);
+    const accentX = new Float32Array(accentCount);
+    {
+      const m4 = new THREE.Matrix4();
+      for (let i = 0; i < accentCount; i++) {
+        const x = 0.5 + (i % RUNWAY_LIGHTS_PER_SIDE);
+        const y = i < RUNWAY_LIGHTS_PER_SIDE ? 2.62 : -2.62;
+        accentX[i] = x;
+        m4.makeTranslation(x, y, 0.007);
+        accentLights.setMatrixAt(i, m4);
+        accentLights.setColorAt(i, POS_TORQUE_COLOR);
+      }
+    }
+    accentLights.frustumCulled = false;
+    mujocoRoot.add(accentLights);
+    const accentColor = new THREE.Color();
+    const accentBase = new THREE.Color(0x0e7490);
+
+    // Arena lane strips (Cyan ARS / Emerald Sep-CMA-ES / Amber OpenAI ES)
+    const laneStripGeo = new THREE.BoxGeometry(60, 0.05, 0.006);
+    disposables.push(laneStripGeo);
+    const laneStrips: THREE.Mesh[] = ALGO_ARENA_LANES.map((lane) => {
+      const mat = new THREE.MeshBasicMaterial({
+        color: new THREE.Color(lane.color),
+        transparent: true,
+        opacity: 0.55,
+        toneMapped: false,
+        depthWrite: false,
+      });
+      disposables.push(mat);
+      const strip = new THREE.Mesh(laneStripGeo, mat);
+      strip.position.set(28, lane.laneY, 0.005);
+      strip.visible = false;
+      mujocoRoot.add(strip);
+      return strip;
+    });
+
+    // Shared rig assets (knuckles + contact disc)
+    const shared: SharedRigAssets = {
+      knuckleGeo: new THREE.SphereGeometry(1, 18, 14),
+      knuckleMat: new THREE.MeshStandardMaterial({
+        color: 0xd5dce6,
+        metalness: 0.9,
+        roughness: 0.2,
+        envMap: robotEnvMap,
+        envMapIntensity: ROBOT_ENV_INTENSITY * 1.4,
+      }),
+      shadowGeo: new THREE.PlaneGeometry(1, 1),
+      shadowTex: createContactShadowTexture(),
+      envMap: robotEnvMap,
+    };
+    disposables.push(shared.knuckleGeo, shared.knuckleMat, shared.shadowGeo);
+    if (shared.shadowTex) disposables.push(shared.shadowTex);
+
+    // Main lane "Sep-CMA-ES" floating tag (Arena only)
+    const mainTagTex = createNameTagTexture(MAIN_LANE.label, MAIN_LANE.color);
+    const mainTagMat = new THREE.SpriteMaterial({ map: mainTagTex ?? undefined, transparent: true, depthWrite: false });
+    if (mainTagTex) disposables.push(mainTagTex);
+    disposables.push(mainTagMat);
+    const mainTag = new THREE.Sprite(mainTagMat);
+    mainTag.scale.set(0.84, 0.21, 1);
+    mainTag.visible = false;
+    mujocoRoot.add(mainTag);
+    const mainLaneColor = new THREE.Color(MAIN_LANE.color);
 
     // --- PhD 3D Overlays (ALL pooled / zero per-frame allocations) ---
 
@@ -705,14 +942,86 @@ export function ThreeSceneCanvas({
     tugOrb.visible = false;
     mujocoRoot.add(tugOrb);
 
+    // 6) Burned-in cinematic overlay (Evolution Story banner + chapter progress strip)
+    const overlayScene = new THREE.Scene();
+    const overlayCam = new THREE.OrthographicCamera(0, initW, initH, 0, -10, 10);
+    const bannerCanvas = document.createElement('canvas');
+    bannerCanvas.width = STORY_BANNER_WIDTH;
+    bannerCanvas.height = STORY_BANNER_HEIGHT;
+    const bannerCtx = bannerCanvas.getContext('2d');
+    const bannerTex = new THREE.CanvasTexture(bannerCanvas);
+    bannerTex.colorSpace = THREE.SRGBColorSpace;
+    const overlayPlane = new THREE.PlaneGeometry(1, 1);
+    const bannerMat = new THREE.MeshBasicMaterial({
+      map: bannerTex,
+      transparent: true,
+      depthTest: false,
+      depthWrite: false,
+      toneMapped: false,
+    });
+    const segBgMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.16,
+      depthTest: false,
+      depthWrite: false,
+      toneMapped: false,
+    });
+    disposables.push(bannerTex, overlayPlane, bannerMat, segBgMat);
+    const bannerMesh = new THREE.Mesh(overlayPlane, bannerMat);
+    overlayScene.add(bannerMesh);
+    const segBgs: THREE.Mesh[] = [];
+    const segFills: Array<{ mesh: THREE.Mesh; mat: THREE.MeshBasicMaterial }> = [];
+    for (let i = 0; i < 4; i++) {
+      const bg = new THREE.Mesh(overlayPlane, segBgMat);
+      overlayScene.add(bg);
+      segBgs.push(bg);
+      const mat = new THREE.MeshBasicMaterial({ color: 0xffffff, depthTest: false, depthWrite: false, toneMapped: false });
+      disposables.push(mat);
+      const fill = new THREE.Mesh(overlayPlane, mat);
+      fill.renderOrder = 2;
+      overlayScene.add(fill);
+      segFills.push({ mesh: fill, mat });
+    }
+    const overlayLayout = { segLeft: [0, 0, 0, 0], segW: 0, segY: 0, segH: 6 };
+    const layoutOverlay = (w: number, h: number) => {
+      overlayCam.left = 0;
+      overlayCam.right = w;
+      overlayCam.top = h;
+      overlayCam.bottom = 0;
+      overlayCam.updateProjectionMatrix();
+      const bw = Math.min(w * 0.92, 640);
+      const bh = bw * (STORY_BANNER_HEIGHT / STORY_BANNER_WIDTH);
+      const topInset = w < 480 ? 112 : 76;
+      const by = h - topInset - bh / 2;
+      bannerMesh.scale.set(bw, bh, 1);
+      bannerMesh.position.set(w / 2, by, 0);
+      const gap = 6;
+      const segW = (bw - gap * 3) / 4;
+      const segH = Math.max(5, Math.round(bh * 0.05));
+      const segY = by - bh / 2 - 8 - segH / 2;
+      const left = w / 2 - bw / 2;
+      for (let i = 0; i < 4; i++) {
+        const x0 = left + i * (segW + gap);
+        overlayLayout.segLeft[i] = x0;
+        segBgs[i].scale.set(segW, segH, 1);
+        segBgs[i].position.set(x0 + segW / 2, segY, 0);
+      }
+      overlayLayout.segW = segW;
+      overlayLayout.segY = segY;
+      overlayLayout.segH = segH;
+    };
+    layoutOverlay(initW, initH);
+    let bannerStages: EvolutionStoryRuntime['stages'] | null = null;
+    let bannerIndex = -1;
+    let bannerRobot: RobotId3D | null = null;
+    let overlayVisible = false;
+
     const bundle = {
-      renderer,
-      scene,
-      camera,
-      controls,
       mujocoRoot,
-      geomGroup,
-      geomRecords: [] as GeomMeshRecord[],
+      shared,
+      mainRig: null as RobotRig | null,
+      laneRigs: [] as LaneRig[],
       triggerShockwave,
       resetTrail,
       tugTargetMj: null as [number, number, number] | null,
@@ -721,7 +1030,6 @@ export function ThreeSceneCanvas({
 
     // Scratch buffers (zero per-frame allocations)
     const scratchVecA = new THREE.Vector3();
-    const scratchVecB = new THREE.Vector3();
     const scratchDesiredCam = new THREE.Vector3();
     const scratchDesiredTarget = new THREE.Vector3();
     const scratchCamTarget = new THREE.Vector3(0.4, 0.45, 0);
@@ -733,6 +1041,8 @@ export function ThreeSceneCanvas({
     const scratchCamLocal = new THREE.Vector3();
     const scratchTorsoWorld = new THREE.Vector3();
     const scratchCamDir = new THREE.Vector3();
+    const mainTorso = new THREE.Vector3();
+    const laneTorso = new THREE.Vector3();
 
     const footX = new Float32Array(16);
     const footY = new Float32Array(16);
@@ -746,6 +1056,10 @@ export function ThreeSceneCanvas({
     let prevTorsoWorldX = 0;
     let prevTorsoWorldZ = 0;
     let hasPrevTorso = false;
+    let resetGlide = 0;
+    let orbitShiftX = 0;
+    let orbitShiftZ = 0;
+    let arenaFocusX = 0;
 
     const raycastToTorsoPlaneMj = (clientX: number, clientY: number): [number, number, number] | null => {
       const rect = canvas.getBoundingClientRect();
@@ -873,62 +1187,75 @@ export function ThreeSceneCanvas({
             renderer.setSize(w, h, false);
             camera.aspect = w / h;
             camera.updateProjectionMatrix();
+            layoutOverlay(w, h);
           })
         : null;
     resizeObserver?.observe(stage);
 
-    // 60fps Three.js Render Loop
-    let rafId = 0;
-    let lastTs = performance.now();
-
-    const animate = (ts: number) => {
-      rafId = requestAnimationFrame(animate);
-      const dt = Math.min(0.05, Math.max(0.001, (ts - lastTs) / 1000));
-      lastTs = ts;
-
+    /** Advances every visual (interpolated poses, overlays, camera) by `dt` seconds. */
+    const updateScene = (dt: number, t: number) => {
       const frame = frameRef.current;
       const cfg = creatorConfigRef.current;
       const mode = cameraModeRef.current;
+      const robotId = robotRef.current;
+      const arenaOn = arenaActiveRef.current;
+      const alpha = Math.max(0, Math.min(1, interpAlphaRef.current ?? 1));
 
       controls.enabled = mode === 'orbit' && !draggingTug;
 
+      // Chasing runway light wave
+      for (let i = 0; i < accentCount; i++) {
+        const wave = Math.max(0, Math.sin(accentX[i] * 0.55 - t * 3.2));
+        const k = 0.25 + 0.75 * wave * wave * wave * wave;
+        accentColor.copy(accentBase).lerp(POS_TORQUE_COLOR, k);
+        accentLights.setColorAt(i, accentColor);
+      }
+      if (accentLights.instanceColor) accentLights.instanceColor.needsUpdate = true;
+
+      for (const strip of laneStrips) strip.visible = arenaOn;
+
       if (frame) {
-        const pos = frame.geomPositions;
-        const quat = frame.geomQuaternions;
-        const torques = frame.actuatorTorques;
-        const actions = frame.nnActions;
-        const records = bundle.geomRecords;
+        const prev = prevFrameRef.current;
+        const mainRig = bundle.mainRig;
+        if (mainRig) {
+          poseRobotRig(mainRig, prev, frame, alpha, dt, t, arenaOn ? mainLaneColor : STUDIO_LED_COLOR, robotId, mainTorso);
+        } else {
+          mainTorso.set(frame.torsoPos[0], frame.torsoPos[1], frame.torsoPos[2]);
+        }
+        const interp = canInterpolate(prev, frame) && alpha < 1;
 
-        // 1) Sync all MuJoCo geom meshes & live torque emissive glow
-        for (let i = 0; i < records.length; i++) {
-          const rec = records[i];
-          const g = rec.spec.geomIndex;
-          const p3 = g * 3;
-          const q4 = g * 4;
-          if (p3 + 2 >= pos.length || q4 + 3 >= quat.length) continue;
+        // Arena side lanes (each lane simulates around y = 0; its group is shifted to laneY)
+        const applyTagScale = (tag: THREE.Sprite, mjX: number, mjY: number, mjZ: number) => {
+          scratchTorsoWorld.set(mjX, mjZ, -mjY);
+          const dist = Math.min(14, Math.max(0.8, camera.position.distanceTo(scratchTorsoWorld)));
+          const h = 0.044 * dist;
+          tag.scale.set(h * 4, h, 1);
+        };
 
-          const gx = pos[p3];
-          const gy = pos[p3 + 1];
-          const gz = pos[p3 + 2];
-
-          if (rec.spec.role === 'ball') {
-            const visible = gz >= -1.0;
-            rec.mesh.visible = visible;
-            if (!visible) continue;
+        let focusSum = mainTorso.x;
+        let focusN = 1;
+        const laneViews = arenaOn ? arenaLanesRef.current : null;
+        for (const lr of bundle.laneRigs) {
+          const view = laneViews?.find((v) => v.algorithm === lr.algorithm) ?? null;
+          if (!view || !view.frame) {
+            lr.rig.group.visible = false;
+            if (lr.tag) lr.tag.visible = false;
+            continue;
           }
-
-          rec.mesh.position.set(gx, gy, gz);
-          rec.mesh.quaternion.set(quat[q4 + 1], quat[q4 + 2], quat[q4 + 3], quat[q4]);
-
-          if (rec.spec.actuatorIndex !== undefined) {
-            const aIdx = rec.spec.actuatorIndex;
-            const tq = aIdx < torques.length ? torques[aIdx] : 0;
-            const actVal = aIdx < actions.length ? actions[aIdx] : 0;
-            const signedSignal = Math.abs(tq) > 0.05 ? tq : actVal;
-            rec.material.emissive.copy(signedSignal >= 0 ? POS_TORQUE_COLOR : NEG_TORQUE_COLOR);
-            const mag = Math.min(1.55, 0.08 + Math.abs(actVal) * 0.75 + Math.min(0.75, Math.abs(tq) * 0.04));
-            rec.material.emissiveIntensity = mag;
+          lr.rig.group.visible = true;
+          poseRobotRig(lr.rig, view.prevFrame, view.frame, alpha, dt, t, lr.color, robotId, laneTorso);
+          if (lr.tag) {
+            lr.tag.visible = true;
+            lr.tag.position.set(laneTorso.x, laneTorso.y, laneTorso.z + 0.62);
+            applyTagScale(lr.tag, laneTorso.x, lr.rig.group.position.y + laneTorso.y, laneTorso.z + 0.62);
           }
+          focusSum += laneTorso.x;
+          focusN += 1;
+        }
+        mainTag.visible = arenaOn;
+        if (arenaOn) {
+          mainTag.position.set(mainTorso.x, mainTorso.y, mainTorso.z + 0.62);
+          applyTagScale(mainTag, mainTorso.x, mainTorso.y, mainTorso.z + 0.62);
         }
 
         // Detect ball impacts near robot torso to spawn shockwave
@@ -945,11 +1272,19 @@ export function ThreeSceneCanvas({
           prevBallNearTorso[b] = near ? 1 : 0;
         }
 
-        // Keep floor tiled seamlessly & shadow key light centered on robot X
-        const rx = frame.torsoPos[0];
-        const ry = frame.torsoPos[2]; // Three.js Y = MuJoCo Z
-        const rz = -frame.torsoPos[1]; // Three.js Z = -MuJoCo Y
+        // Camera focus: the robot, or the pack centre in the Arena
+        if (arenaOn) {
+          const focusTarget = focusSum / focusN;
+          arenaFocusX += (focusTarget - arenaFocusX) * (1 - Math.exp(-4 * dt));
+          if (Math.abs(focusTarget - arenaFocusX) > 6) arenaFocusX = focusTarget;
+        } else {
+          arenaFocusX = mainTorso.x;
+        }
+        const rx = arenaOn ? arenaFocusX : mainTorso.x;
+        const ry = arenaOn ? ROBOT_META_3D[robotId].nominalTorsoZ : mainTorso.z; // Three.js Y = MuJoCo Z
+        const rz = arenaOn ? 0 : -mainTorso.y; // Three.js Z = -MuJoCo Y
 
+        // Keep floor tiled seamlessly & shadow key light centered on robot X
         floorMesh.position.x = Math.floor(rx / 4) * 4;
         keyLight.position.set(rx + 4.5, 9.5, rz + 6.0);
         keyLight.target.position.set(rx, 0.4, rz);
@@ -984,9 +1319,10 @@ export function ThreeSceneCanvas({
 
         // 3) CoM Plumb Line + Reticle + Dynamic Support Polygon
         if (cfg.showComProjection) {
-          const cx = frame.comPos[0];
-          const cy = frame.comPos[1];
-          const cz = frame.comPos[2];
+          const pc = interp ? prev!.comPos : frame.comPos;
+          const cx = lerp(pc[0], frame.comPos[0], interp ? alpha : 1);
+          const cy = lerp(pc[1], frame.comPos[1], interp ? alpha : 1);
+          const cz = lerp(pc[2], frame.comPos[2], interp ? alpha : 1);
 
           plumbPositions[0] = cx;
           plumbPositions[1] = cy;
@@ -1107,9 +1443,9 @@ export function ThreeSceneCanvas({
         // 5) Spring Tug Laser
         if (bundle.tugTargetMj) {
           const tt = bundle.tugTargetMj;
-          tugPositions[0] = frame.torsoPos[0];
-          tugPositions[1] = frame.torsoPos[1];
-          tugPositions[2] = frame.torsoPos[2];
+          tugPositions[0] = mainTorso.x;
+          tugPositions[1] = mainTorso.y;
+          tugPositions[2] = mainTorso.z;
           tugPositions[3] = tt[0];
           tugPositions[4] = tt[1];
           tugPositions[5] = tt[2];
@@ -1122,10 +1458,13 @@ export function ThreeSceneCanvas({
           tugOrb.visible = false;
         }
 
-        // 6) Smooth Camera Tracking
-        const isTall = robotRef.current === 'humanoid3d';
+        // 6) Smooth Camera Tracking with damped glide-back on episode resets (never a hard snap)
+        if (hasPrevTorso && rx - prevTorsoWorldX < -0.8) resetGlide = 0.9;
+        resetGlide = Math.max(0, resetGlide - dt);
+        const isTall = robotId === 'humanoid3d';
         const heightBias = isTall ? 0.38 : 0.0;
-        const alpha = 1 - Math.exp(-6.5 * dt);
+        const followRate = resetGlide > 0 ? 3.2 : 6.5;
+        const camAlpha = 1 - Math.exp(-followRate * dt);
 
         if (mode === 'orbit') {
           if (hasPrevTorso) {
@@ -1137,14 +1476,40 @@ export function ThreeSceneCanvas({
               camera.position.x += dx;
               camera.position.z += dz;
             } else {
-              controls.target.set(rx, Math.max(0.35, ry * 0.7), rz);
+              // Teleport: queue the jump and glide the rig there over ~1 s
+              orbitShiftX += dx;
+              orbitShiftZ += dz;
             }
           } else {
             controls.target.set(rx, Math.max(0.35, ry * 0.7), rz);
           }
+          if (orbitShiftX !== 0 || orbitShiftZ !== 0) {
+            const k = 1 - Math.exp(-3.2 * dt);
+            const sx = Math.abs(orbitShiftX) < 1e-3 ? orbitShiftX : orbitShiftX * k;
+            const sz = Math.abs(orbitShiftZ) < 1e-3 ? orbitShiftZ : orbitShiftZ * k;
+            controls.target.x += sx;
+            controls.target.z += sz;
+            camera.position.x += sx;
+            camera.position.z += sz;
+            orbitShiftX -= sx;
+            orbitShiftZ -= sz;
+          }
           controls.update();
         } else {
-          if (mode === 'chase') {
+          orbitShiftX = 0;
+          orbitShiftZ = 0;
+          if (arenaOn) {
+            if (mode === 'chase') {
+              scratchDesiredCam.set(rx - 3.4, 3.1 + heightBias, 5.6);
+              scratchDesiredTarget.set(rx + 1.0, 0.35, 0);
+            } else if (mode === 'hero') {
+              scratchDesiredCam.set(rx + 3.4, 2.6 + heightBias, 5.2);
+              scratchDesiredTarget.set(rx + 0.2, 0.35, 0);
+            } else {
+              scratchDesiredCam.set(rx + 0.4, 2.2 + heightBias, 6.6);
+              scratchDesiredTarget.set(rx + 0.4, 0.35, 0);
+            }
+          } else if (mode === 'chase') {
             scratchDesiredCam.set(rx - 2.65, Math.max(1.2, ry + 1.15 + heightBias), rz + 2.25);
             scratchDesiredTarget.set(rx + 0.65, Math.max(0.32, ry * 0.75 + 0.1), rz);
           } else if (mode === 'hero') {
@@ -1155,8 +1520,8 @@ export function ThreeSceneCanvas({
             scratchDesiredCam.set(rx + 0.35, Math.max(0.95, ry + 0.55 + heightBias), rz + 3.45);
             scratchDesiredTarget.set(rx + 0.35, Math.max(0.32, ry * 0.75 + 0.08), rz);
           }
-          camera.position.lerp(scratchDesiredCam, alpha);
-          scratchCamTarget.lerp(scratchDesiredTarget, alpha);
+          camera.position.lerp(scratchDesiredCam, camAlpha);
+          scratchCamTarget.lerp(scratchDesiredTarget, camAlpha);
           camera.lookAt(scratchCamTarget);
           controls.target.copy(scratchCamTarget);
         }
@@ -1182,35 +1547,95 @@ export function ThreeSceneCanvas({
         }
       }
 
-      // Suppress unused scratchVecB warning while keeping ready
-      scratchVecB.set(0, 0, 0);
-
-      renderer.render(scene, camera);
+      // Evolution Story banner + progress strip
+      const story = storyRef.current;
+      overlayVisible = !!story && story.stages.length > 0;
+      if (story && overlayVisible) {
+        const idx = Math.max(0, Math.min(story.stages.length - 1, story.index));
+        if (story.stages !== bannerStages || idx !== bannerIndex || robotId !== bannerRobot) {
+          bannerStages = story.stages;
+          bannerIndex = idx;
+          bannerRobot = robotId;
+          if (bannerCtx) {
+            drawStoryBanner(bannerCtx, story.stages[idx], idx, story.stages.length, ROBOT_META_3D[robotId].name);
+            bannerTex.needsUpdate = true;
+          }
+        }
+        const { segLeft, segW, segY, segH } = overlayLayout;
+        for (let i = 0; i < segFills.length; i++) {
+          const st = story.stages[i];
+          const fill =
+            i < idx ? 1 : i === idx && st ? Math.max(0, Math.min(1, story.elapsed / st.durationSec)) : 0;
+          const seg = segFills[i];
+          seg.mesh.visible = fill > 0.001 && !!st;
+          if (!st) continue;
+          seg.mat.color.set(storyAccent(st.key));
+          const fw = Math.max(0.5, segW * fill);
+          seg.mesh.scale.set(fw, segH, 1);
+          seg.mesh.position.set(segLeft[i] + fw / 2, segY, 0);
+        }
+      }
     };
 
+    const drawFrame = () => {
+      renderer.clear();
+      renderer.render(scene, camera);
+      if (overlayVisible) {
+        renderer.clearDepth();
+        renderer.render(overlayScene, overlayCam);
+      }
+    };
+
+    // ONE unified loop: physics step -> HUD DOM write (~15 Hz) -> interpolated scene update -> render
+    const animate = (ts: number) => {
+      rafId = requestAnimationFrame(animate);
+      const dt = tickSimAndHud(ts);
+      updateScene(dt, ts / 1000);
+      drawFrame();
+    };
     rafId = requestAnimationFrame(animate);
+
+    stageApiRef.current = {
+      renderNow: drawFrame,
+      captureFramePng: () =>
+        new Promise<Blob | null>((resolve) => {
+          try {
+            // preserveDrawingBuffer is off: draw synchronously, then read back in the same task.
+            drawFrame();
+            if (typeof canvas.toBlob !== 'function') {
+              resolve(null);
+              return;
+            }
+            canvas.toBlob((blob) => resolve(blob), 'image/png');
+          } catch {
+            resolve(null);
+          }
+        }),
+    };
 
     return () => {
       cancelAnimationFrame(rafId);
+      stageApiRef.current = null;
       resizeObserver?.disconnect();
       canvas.removeEventListener('pointerdown', handlePointerDown);
       canvas.removeEventListener('pointermove', handlePointerMove);
       canvas.removeEventListener('pointerup', handlePointerUp);
       canvas.removeEventListener('pointercancel', handlePointerCancel);
 
-      // Dispose dynamic robot geom meshes
-      for (const rec of bundle.geomRecords) {
-        rec.mesh.geometry.dispose();
-        rec.material.dispose();
+      if (bundle.mainRig) disposeRobotRig(bundle.mainRig);
+      bundle.mainRig = null;
+      for (const lr of bundle.laneRigs) {
+        disposeRobotRig(lr.rig);
+        lr.tag?.material.map?.dispose();
+        lr.tag?.material.dispose();
       }
-      bundle.geomRecords = [];
+      bundle.laneRigs = [];
 
-      // Dispose force arrows
       for (const arrow of forceArrows) {
         arrow.dispose();
       }
+      accentLights.dispose();
 
-      // Dispose all static scene resources
       for (const d of disposables) {
         d.dispose();
       }
@@ -1219,36 +1644,54 @@ export function ThreeSceneCanvas({
       renderer.dispose();
       sceneBundleRef.current = null;
     };
-  }, [canvasRef, frameRef]);
+  }, [canvasRef, frameRef, prevFrameRef, interpAlphaRef, iterationRef, stageApiRef, storyRef, arenaLanesRef]);
 
-  // Rebuild dynamic MuJoCo robot/terrain meshes whenever geomSpecs change
+  // Rebuild the main MuJoCo robot/terrain rig whenever geomSpecs change
   useEffect(() => {
     const bundle = sceneBundleRef.current;
     if (!bundle) return;
-
-    // Clean previous meshes
-    for (const rec of bundle.geomRecords) {
-      bundle.geomGroup.remove(rec.mesh);
-      rec.mesh.geometry.dispose();
-      rec.material.dispose();
-    }
-    bundle.geomRecords = [];
+    if (bundle.mainRig) disposeRobotRig(bundle.mainRig);
     bundle.resetTrail();
-
-    for (const spec of geomSpecs) {
-      if (spec.shape === 'plane' || spec.role === 'ground') continue;
-      const geometry = buildGeomGeometry(spec);
-      const material = buildGeomMaterial(spec);
-      const mesh = new THREE.Mesh(geometry, material);
-      mesh.castShadow = spec.role !== 'sensor';
-      mesh.receiveShadow = true;
-      if (spec.role === 'ball') {
-        mesh.visible = false;
-      }
-      bundle.geomGroup.add(mesh);
-      bundle.geomRecords.push({ spec, mesh, material });
-    }
+    const rig = createRobotRig(geomSpecs, robotRef.current, bundle.shared, { includeBalls: true });
+    bundle.mujocoRoot.add(rig.group);
+    bundle.mainRig = rig;
   }, [geomSpecs]);
+
+  // Arena side-lane rigs (ARS + OpenAI ES), tinted & offset to their lanes
+  useEffect(() => {
+    const bundle = sceneBundleRef.current;
+    if (!bundle) return;
+    const disposeLanes = () => {
+      for (const lr of bundle.laneRigs) {
+        disposeRobotRig(lr.rig);
+        lr.tag?.material.map?.dispose();
+        lr.tag?.material.dispose();
+        lr.tag?.removeFromParent();
+      }
+      bundle.laneRigs = [];
+    };
+    disposeLanes();
+    if (!arenaActive || geomSpecs.length === 0) return;
+    const robotSpecs = geomSpecs.filter((s) => s.role !== 'ball');
+    for (const lane of ALGO_ARENA_LANES) {
+      if (lane.algorithm === ARENA_MAIN_ALGORITHM) continue;
+      const color = new THREE.Color(lane.color);
+      const rig = createRobotRig(robotSpecs, robotRef.current, bundle.shared, { includeBalls: false, tint: color });
+      rig.group.position.y = lane.laneY;
+      rig.group.visible = false;
+      bundle.mujocoRoot.add(rig.group);
+      const tagTex = createNameTagTexture(lane.label, lane.color);
+      let tag: THREE.Sprite | null = null;
+      if (tagTex) {
+        tag = new THREE.Sprite(new THREE.SpriteMaterial({ map: tagTex, transparent: true, depthWrite: false }));
+        tag.scale.set(0.84, 0.21, 1);
+        tag.visible = false;
+        rig.group.add(tag);
+      }
+      bundle.laneRigs.push({ algorithm: lane.algorithm, color, rig, tag });
+    }
+    return disposeLanes;
+  }, [arenaActive, geomSpecs]);
 
   const badgeToneClass =
     policyBadge.tone === 'champion'
@@ -1257,7 +1700,11 @@ export function ThreeSceneCanvas({
         ? 'border-amber-400/45 bg-amber-500/15 text-amber-200'
         : policyBadge.tone === 'training'
           ? 'border-fuchsia-400/45 bg-fuchsia-500/15 text-fuchsia-200'
-          : 'border-cyan-400/45 bg-cyan-500/15 text-cyan-200';
+          : policyBadge.tone === 'story'
+            ? 'border-violet-400/45 bg-violet-500/15 text-violet-200'
+            : policyBadge.tone === 'arena'
+              ? 'border-sky-400/45 bg-sky-500/15 text-sky-200'
+              : 'border-cyan-400/45 bg-cyan-500/15 text-cyan-200';
 
   return (
     <div
@@ -1283,7 +1730,7 @@ export function ThreeSceneCanvas({
         </div>
       )}
 
-      {/* Top-left Glassmorphic Telemetry Pills */}
+      {/* Top-left Glassmorphic Telemetry Pills (values written directly by the render loop) */}
       <div className="pointer-events-none absolute top-3 left-3 right-3 flex flex-wrap items-start justify-between gap-2">
         <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
           <div
@@ -1291,7 +1738,7 @@ export function ThreeSceneCanvas({
             className="rounded-lg border border-cyan-400/25 bg-[#060913]/80 px-2.5 py-1.5 backdrop-blur-md"
           >
             <div className="text-[10px] font-semibold tracking-wider text-slate-400 uppercase">Distance</div>
-            <div className="font-mono text-sm font-bold text-cyan-300 tabular-nums">{hud.distance.toFixed(2)} m</div>
+            <span ref={hudDistanceRef} className="block font-mono text-sm font-bold text-cyan-300 tabular-nums" />
           </div>
 
           <div
@@ -1299,7 +1746,7 @@ export function ThreeSceneCanvas({
             className="rounded-lg border border-sky-400/25 bg-[#060913]/80 px-2.5 py-1.5 backdrop-blur-md"
           >
             <div className="text-[10px] font-semibold tracking-wider text-slate-400 uppercase">Speed</div>
-            <div className="font-mono text-sm font-bold text-sky-300 tabular-nums">{hud.speed.toFixed(2)} m/s</div>
+            <span ref={hudSpeedRef} className="block font-mono text-sm font-bold text-sky-300 tabular-nums" />
           </div>
 
           <div
@@ -1307,9 +1754,7 @@ export function ThreeSceneCanvas({
             className="rounded-lg border border-emerald-400/25 bg-[#060913]/80 px-2.5 py-1.5 backdrop-blur-md"
           >
             <div className="text-[10px] font-semibold tracking-wider text-slate-400 uppercase">Return</div>
-            <div className="font-mono text-sm font-bold text-emerald-300 tabular-nums">
-              {hud.returnScore.toFixed(1)}
-            </div>
+            <span ref={hudReturnRef} className="block font-mono text-sm font-bold text-emerald-300 tabular-nums" />
           </div>
 
           <div
@@ -1317,7 +1762,7 @@ export function ThreeSceneCanvas({
             className="rounded-lg border border-violet-400/25 bg-[#060913]/80 px-2.5 py-1.5 backdrop-blur-md"
           >
             <div className="text-[10px] font-semibold tracking-wider text-slate-400 uppercase">Iter</div>
-            <div className="font-mono text-sm font-bold text-violet-300 tabular-nums">#{hud.iteration}</div>
+            <span ref={hudIterationRef} className="block font-mono text-sm font-bold text-violet-300 tabular-nums" />
           </div>
         </div>
 
@@ -1333,14 +1778,49 @@ export function ThreeSceneCanvas({
                   ? 'animate-pulse bg-fuchsia-400'
                   : policyBadge.tone === 'baseline'
                     ? 'bg-amber-400'
-                    : 'bg-emerald-400'
+                    : policyBadge.tone === 'story'
+                      ? 'animate-pulse bg-violet-400'
+                      : 'bg-emerald-400'
               }`}
             />
             <span>{policyBadge.label}</span>
           </div>
           <div className="rounded-md border border-white/10 bg-[#060913]/70 px-2 py-0.5 text-[10px] font-medium text-slate-300 backdrop-blur-md">
-            {ROBOT_META_3D[robot].name} · {hud.alive ? 'Stable' : 'Resetting…'}
+            {ROBOT_META_3D[robot].name} · <span ref={hudStatusRef} />
           </div>
+
+          {arenaActive && (
+            <div
+              data-testid="algo-leaderboard"
+              className="min-w-[178px] rounded-xl border border-sky-400/30 bg-[#060913]/85 p-2 backdrop-blur-md"
+            >
+              <div className="mb-1 flex items-center gap-1 text-[10px] font-bold tracking-wider text-slate-300 uppercase">
+                <Trophy className="h-3 w-3 text-amber-300" />
+                <span>3-Algo Race · Live</span>
+              </div>
+              {ALGO_ARENA_LANES.map((lane, i) => (
+                <div
+                  key={lane.algorithm}
+                  data-testid={`algo-leaderboard-row-${i + 1}`}
+                  ref={(el) => {
+                    leaderRowRefs.current[i].row = el;
+                  }}
+                  className="flex items-center justify-between gap-3 font-mono text-[11px] font-bold tabular-nums"
+                >
+                  <span
+                    ref={(el) => {
+                      leaderRowRefs.current[i].label = el;
+                    }}
+                  />
+                  <span
+                    ref={(el) => {
+                      leaderRowRefs.current[i].distance = el;
+                    }}
+                  />
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       </div>
 
