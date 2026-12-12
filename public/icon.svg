@@ -1,0 +1,99 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="MuJoCo RL 3D Studio">
+  <defs>
+    <radialGradient id="bgGlow" cx="50%" cy="42%" r="62%">
+      <stop offset="0" stop-color="#12254a"/>
+      <stop offset="0.55" stop-color="#0a1128"/>
+      <stop offset="1" stop-color="#060913"/>
+    </radialGradient>
+    <radialGradient id="coreGlow" cx="50%" cy="50%" r="50%">
+      <stop offset="0" stop-color="#fbbf24" stop-opacity="0.95"/>
+      <stop offset="0.45" stop-color="#f59e0b" stop-opacity="0.35"/>
+      <stop offset="1" stop-color="#f59e0b" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="wire" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#67e8f9"/>
+      <stop offset="1" stop-color="#22d3ee"/>
+    </linearGradient>
+    <filter id="glow" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="4" result="b"/>
+      <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+    <filter id="softGlow" x="-60%" y="-60%" width="220%" height="220%">
+      <feGaussianBlur stdDeviation="7"/>
+    </filter>
+  </defs>
+
+  <rect width="512" height="512" rx="112" fill="#060913"/>
+  <rect width="512" height="512" rx="112" fill="url(#bgGlow)"/>
+  <rect x="3" y="3" width="506" height="506" rx="109" fill="none" stroke="#22d3ee" stroke-opacity="0.22" stroke-width="2"/>
+
+  <!-- perspective ground grid -->
+  <g stroke="#22d3ee" stroke-opacity="0.16" stroke-width="1.5" fill="none">
+    <path d="M96 350 H416 M84 372 H428 M68 398 H444 M50 428 H462"/>
+    <path d="M256 330 V440 M196 330 L150 440 M136 330 L50 440 M316 330 L362 440 M376 330 L462 440"/>
+  </g>
+
+  <g fill="none" stroke-linejoin="round" stroke-linecap="round">
+    <!-- far legs (dimmed) -->
+    <g stroke="#22d3ee" stroke-opacity="0.45" stroke-width="5">
+      <path d="M222 214 L206 282 L224 344"/>
+      <path d="M376 214 L392 282 L376 344"/>
+    </g>
+    <g fill="#22d3ee" fill-opacity="0.5" stroke="none">
+      <circle cx="206" cy="282" r="5"/>
+      <circle cx="392" cy="282" r="5"/>
+    </g>
+
+    <!-- torso box wireframe -->
+    <g stroke="url(#wire)" stroke-width="6" filter="url(#glow)">
+      <path d="M132 190 H320 V250 H132 Z"/>
+      <path d="M194 150 H382 V210 H194 Z" stroke-opacity="0.7"/>
+      <path d="M132 190 L194 150 M320 190 L382 150 M320 250 L382 210 M132 250 L194 210"/>
+      <path d="M132 190 L320 250 M320 190 L132 250" stroke-width="2.5" stroke-opacity="0.45"/>
+    </g>
+
+    <!-- head -->
+    <g stroke="#67e8f9" stroke-width="5" filter="url(#glow)">
+      <path d="M332 168 L372 152 L424 152 L424 184 L372 200 L332 200 Z" stroke-opacity="0.9"/>
+      <path d="M372 152 V184 H424 M372 184 L332 200" stroke-opacity="0.7"/>
+    </g>
+
+    <!-- near legs: hip -> knee -> foot -->
+    <g stroke="#22d3ee" stroke-width="9" filter="url(#glow)">
+      <path d="M156 250 L132 318 L158 384"/>
+      <path d="M304 250 L330 318 L306 384"/>
+    </g>
+  </g>
+
+  <!-- joints -->
+  <g filter="url(#glow)">
+    <g fill="#060913" stroke="#fbbf24" stroke-width="5">
+      <circle cx="156" cy="250" r="9"/>
+      <circle cx="304" cy="250" r="9"/>
+      <circle cx="132" cy="318" r="9"/>
+      <circle cx="330" cy="318" r="9"/>
+    </g>
+    <g fill="#67e8f9">
+      <circle cx="158" cy="384" r="7"/>
+      <circle cx="306" cy="384" r="7"/>
+    </g>
+  </g>
+
+  <!-- neural core badge -->
+  <g>
+    <circle cx="392" cy="384" r="70" fill="url(#coreGlow)" filter="url(#softGlow)"/>
+    <circle cx="392" cy="384" r="52" fill="#08101f" stroke="#22d3ee" stroke-width="5" filter="url(#glow)"/>
+    <circle cx="392" cy="384" r="52" fill="none" stroke="#fbbf24" stroke-opacity="0.55" stroke-width="2" stroke-dasharray="6 8"/>
+    <g stroke="#67e8f9" stroke-width="3" stroke-opacity="0.85" stroke-linecap="round">
+      <path d="M392 384 L366 362 M392 384 L420 360 M392 384 L368 410 M392 384 L420 410 M366 362 L420 360 M368 410 L420 410 M366 362 L368 410 M420 360 L420 410"/>
+    </g>
+    <g fill="#22d3ee">
+      <circle cx="366" cy="362" r="6"/>
+      <circle cx="420" cy="360" r="6"/>
+      <circle cx="368" cy="410" r="6"/>
+      <circle cx="420" cy="410" r="6"/>
+    </g>
+    <circle cx="392" cy="384" r="16" fill="#fbbf24" filter="url(#glow)"/>
+    <circle cx="392" cy="384" r="7" fill="#fff7d6"/>
+  </g>
+</svg>

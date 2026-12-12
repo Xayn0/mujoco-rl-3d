@@ -1,0 +1,117 @@
+name: Build Android APK
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: build-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run tests
+        run: npm test
+
+      - name: Build web app
+        run: npm run build
+
+      - name: Add Android platform
+        run: |
+          if [ ! -d android ]; then npx cap add android; fi
+
+      - name: Configure Android project
+        run: node scripts/configure-android.mjs
+
+      - name: Sync Capacitor
+        run: npx cap sync android
+
+      - name: Accept Android SDK licenses
+        run: |
+          SDK_DIR="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          echo "ANDROID_HOME=${SDK_DIR}" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=${SDK_DIR}" >> "$GITHUB_ENV"
+          yes | "${SDK_DIR}/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
+
+      - name: Assemble debug APK
+        run: |
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleDebug
+
+      - name: Collect APK
+        run: |
+          mkdir -p dist-apk
+          cp android/app/build/outputs/apk/debug/app-debug.apk dist-apk/MuJoCo-RL-3D-debug.apk
+          ls -lh dist-apk
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: MuJoCo-RL-3D-debug-apk
+          path: dist-apk/MuJoCo-RL-3D-debug.apk
+          if-no-files-found: error
+
+  publish:
+    needs: apk
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: true
+
+      - name: Download APK artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: MuJoCo-RL-3D-debug-apk
+          path: dist-apk
+
+      - name: Move latest-apk tag
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -f latest-apk "$GITHUB_SHA"
+          git push origin refs/tags/latest-apk --force
+
+      - name: Publish latest-apk release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          NOTES="Latest debug APK built from ${GITHUB_SHA::7}. Download MuJoCo-RL-3D-debug.apk on an Android device and allow installs from this source."
+          if gh release view latest-apk >/dev/null 2>&1; then
+            gh release upload latest-apk dist-apk/MuJoCo-RL-3D-debug.apk --clobber
+            gh release edit latest-apk --title "MuJoCo RL 3D Studio - Latest Android APK" --notes "$NOTES" --latest=false
+          else
+            gh release create latest-apk dist-apk/MuJoCo-RL-3D-debug.apk \
+              --title "MuJoCo RL 3D Studio - Latest Android APK" \
+              --notes "$NOTES" \
+              --verify-tag \
+              --latest=false
+          fi
