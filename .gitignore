@@ -1,0 +1,9 @@
+node_modules/
+dist/
+dist-apk/
+android/
+*.tsbuildinfo
+.DS_Store
+e2e/screenshots/
+playwright-report/
+test-results/
