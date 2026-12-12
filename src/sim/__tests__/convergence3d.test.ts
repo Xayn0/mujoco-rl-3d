@@ -322,4 +322,61 @@ describe('RLWorkerClient', () => {
     await expect(client.dispose()).resolves.toEqual({ ok: true });
     expect(workers[2].terminated).toBe(true);
   }, 60_000);
+
+  it('createAbortable resolves to null when shouldAbort returns true', async () => {
+    const env = await MujocoRobotEnv.createAbortable(DEFAULT_RL3D_CONFIG, () => true);
+    expect(env).toBeNull();
+  });
+
+  it('dispose terminates a hanging worker immediately without waiting for timeout', async () => {
+    const hangWorker = new FakeWorker('hang');
+    const client = new RLWorkerClient({
+      createWorker: () => hangWorker,
+      timeoutMs: 30_000,
+      burstTimeoutMs: 60_000,
+    });
+    const pendingInit = client.init(DEFAULT_RL3D_CONFIG).then(
+      () => null,
+      (err: Error) => err,
+    );
+    await new Promise((r) => setTimeout(r, 10));
+    expect(hangWorker.received.map((r) => r.type)).toEqual(['init']);
+    const t0 = Date.now();
+    await expect(client.dispose()).resolves.toEqual({ ok: true });
+    expect(Date.now() - t0).toBeLessThan(500);
+    expect(hangWorker.terminated).toBe(true);
+    expect(hangWorker.received.map((r) => r.type)).toEqual(['init']);
+    const rejected = await pendingInit;
+    expect(rejected).toBeInstanceOf(Error);
+    expect((rejected as Error).message).toMatch(/disposed/i);
+  });
+
+  it('preserves FIFO order when init and loadPreset are queued back-to-back on cold boot', async () => {
+    const workers: FakeWorker[] = [];
+    const client = new RLWorkerClient({
+      createWorker: () => {
+        const w = new FakeWorker('ok');
+        workers.push(w);
+        return w;
+      },
+    });
+    try {
+      const preset = TRAINED_PRESETS_3D.quadruped3d;
+      const expectedIter = Math.max(
+        preset.champion.iteration,
+        preset.history[preset.history.length - 1]?.iteration ?? 0,
+      );
+      const [initRes, loadRes] = await Promise.all([
+        client.init(DEFAULT_RL3D_CONFIG),
+        client.loadPreset(preset),
+      ]);
+      expect(initRes.snapshot.iteration).toBe(0);
+      expect(loadRes.snapshot.iteration).toBe(expectedIter);
+      expect(workers[0].received.map((r) => r.type)).toEqual(['init', 'loadPreset']);
+      const burst = await client.stepBurst(1);
+      expect(burst.snapshot.iteration).toBe(expectedIter + 1);
+    } finally {
+      await client.dispose();
+    }
+  }, 60_000);
 });

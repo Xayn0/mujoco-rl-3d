@@ -164,6 +164,12 @@ export function importPolicyJson(json: string): { genome: PolicyGenome3D; config
   const configIn = isRecord(parsed.config) ? parsed.config : {};
   const configPatch = sanitizeRL3DConfigPatch(configIn as Partial<Record<keyof RL3DConfig, unknown>>);
   if (configPatch.robot !== undefined && !dimsMatchRobot(configPatch.robot)) return null;
+  if (configPatch.robot === undefined) {
+    const matching = ROBOTS.filter(dimsMatchRobot);
+    if (matching.length === 1) {
+      configPatch.robot = matching[0];
+    }
+  }
   configPatch.hiddenLayers = [layerSizes[1], layerSizes[2]];
 
   const genome: PolicyGenome3D = {

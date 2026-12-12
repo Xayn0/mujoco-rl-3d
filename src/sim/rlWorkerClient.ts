@@ -130,7 +130,10 @@ export class RLWorkerClient {
   /** Frees the worker's MuJoCo env and terminates the worker. The client can be re-used via init(). */
   async dispose(): Promise<{ ok: true }> {
     let result: { ok: true } = { ok: true };
-    if (this.worker || this.host) {
+    if (this.worker) {
+      this.teardownWorker(new Error('RLWorkerClient disposed'));
+      this.host = null;
+    } else if (this.host) {
       try {
         result = await this.call({ type: 'dispose' }, undefined, false);
       } finally {
@@ -179,14 +182,13 @@ export class RLWorkerClient {
   }
 
   private ensureReady(): Promise<void> {
-    if (this.worker || this.host) {
-      if (!this.needsRecovery) return Promise.resolve();
+    if (this.recovering) return this.recovering;
+    if ((this.worker || this.host) && !this.needsRecovery) {
+      return Promise.resolve();
     }
-    if (!this.recovering) {
-      this.recovering = this.boot().finally(() => {
-        this.recovering = null;
-      });
-    }
+    this.recovering = this.boot().finally(() => {
+      this.recovering = null;
+    });
     return this.recovering;
   }
 

@@ -7,12 +7,10 @@ on:
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
 concurrency:
   group: pages
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   build:
@@ -29,6 +27,8 @@ jobs:
           cache: npm
 
       - run: npm ci
+      - run: npx tsc --noEmit
+      - run: npm test
       - run: npm run build
 
       - uses: actions/configure-pages@v5
@@ -38,6 +38,9 @@ jobs:
 
   deploy:
     needs: build
+    permissions:
+      pages: write
+      id-token: write
     runs-on: ubuntu-latest
     environment:
       name: github-pages

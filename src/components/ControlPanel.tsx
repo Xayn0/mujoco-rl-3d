@@ -1,4 +1,4 @@
-import { useRef, type ChangeEvent } from 'react';
+import { useEffect, useRef, useState, type ChangeEvent } from 'react';
 import type { Algorithm3DId, RL3DConfig, Terrain3DId } from '../types/rl3d';
 import {
   Download,
@@ -48,6 +48,17 @@ export function ControlPanel({
   onImportPolicyText,
 }: ControlPanelProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [gravityDraft, setGravityDraft] = useState(config.gravity);
+
+  useEffect(() => {
+    setGravityDraft(config.gravity);
+  }, [config.gravity]);
+
+  const commitGravity = (val: number) => {
+    if (Number.isFinite(val) && Math.abs(val - config.gravity) > 1e-4) {
+      onConfigPatch({ gravity: val });
+    }
+  };
 
   const handleFileChange = (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -178,8 +189,8 @@ export function ControlPanel({
           <div className="flex items-center justify-between text-[10px] font-bold tracking-wider text-slate-400 uppercase">
             <span>Gravity</span>
             <span className="font-mono text-cyan-300 normal-case">
-              {config.gravity.toFixed(2)} m/s²
-              {config.gravity <= 2.2 ? ' (Moon)' : config.gravity <= 4.2 ? ' (Mars)' : ''}
+              {gravityDraft.toFixed(2)} m/s²
+              {gravityDraft <= 2.2 ? ' (Moon)' : gravityDraft <= 4.2 ? ' (Mars)' : ''}
             </span>
           </div>
           <input
@@ -187,9 +198,12 @@ export function ControlPanel({
             data-testid="slider-gravity"
             min={1.62}
             max={15.0}
-            step={0.01}
-            value={config.gravity}
-            onChange={(e) => onConfigPatch({ gravity: parseFloat(e.target.value) })}
+            step={0.05}
+            value={gravityDraft}
+            onChange={(e) => setGravityDraft(parseFloat(e.target.value))}
+            onPointerUp={(e) => commitGravity(parseFloat(e.currentTarget.value))}
+            onKeyUp={(e) => commitGravity(parseFloat(e.currentTarget.value))}
+            onBlur={(e) => commitGravity(parseFloat(e.currentTarget.value))}
             className="studio-range mt-1.5 w-full"
           />
         </label>

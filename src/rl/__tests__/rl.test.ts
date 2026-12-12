@@ -464,4 +464,17 @@ describe('serialization', () => {
     expect(back.genome.returnScore).toBe(0);
     expect(back.genome.distance).toBe(0);
   });
+
+  it('infers humanoid3d when config.robot is omitted for a 31/10 policy', () => {
+    const sizes = getPolicyLayerSizes('humanoid3d', [8, 8]);
+    const weights = createInitialWeights(sizes, createRng(7));
+    const payload = {
+      format: POLICY_FORMAT_3D,
+      genome: { id: 'h-no-robot', weights, layerSizes: sizes, iteration: 4, returnScore: 10, distance: 1, meanSpeed: 0.2, survivedSeconds: 5 },
+      config: { algorithm: 'ars', terrain: 'flat' },
+    };
+    const res = importPolicyJson(JSON.stringify(payload));
+    expect(res).not.toBeNull();
+    expect(res!.configPatch.robot).toBe('humanoid3d');
+  });
 });

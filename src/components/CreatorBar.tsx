@@ -29,7 +29,7 @@ function triggerWebBlobDownload(blob: Blob, filename: string): void {
   window.setTimeout(() => URL.revokeObjectURL(url), 4000);
 }
 
-async function deliverExportBlob(
+export async function deliverExportBlob(
   blob: Blob,
   filename: string,
   mimeType: string,

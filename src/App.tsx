@@ -26,7 +26,7 @@ import { ThreeSceneCanvas, type HudTelemetrySnapshot } from './components/ThreeS
 import { PolicyHudCanvas } from './components/PolicyHudCanvas';
 import { TelemetryChart } from './components/TelemetryChart';
 import { ControlPanel } from './components/ControlPanel';
-import { CreatorBar } from './components/CreatorBar';
+import { CreatorBar, deliverExportBlob } from './components/CreatorBar';
 import { Cpu, ExternalLink, Volume2, VolumeX } from 'lucide-react';
 
 const ROBOT_TABS: Array<{ id: RobotId3D; shortName: string }> = [
@@ -93,6 +93,8 @@ export function App() {
   // Imperative refs for zero-lag 60fps simulation & WebWorker orchestration
   const envRef = useRef<MujocoRobotEnv | null>(null);
   const envGenRef = useRef(0);
+  const snapshotGenRef = useRef(0);
+  const trainLoopTokenRef = useRef(0);
   const workerRef = useRef<RLWorkerClient | null>(null);
   const frameRef = useRef<SimFrame3D | null>(null);
   const obsRef = useRef<number[]>([]);
@@ -137,7 +139,11 @@ export function App() {
 
     const bootEnv = async () => {
       try {
-        const nextEnv = await MujocoRobotEnv.create(configRef.current);
+        const nextEnv = await MujocoRobotEnv.createAbortable(
+          configRef.current,
+          () => disposed || gen !== envGenRef.current,
+        );
+        if (!nextEnv) return;
         if (disposed || gen !== envGenRef.current) {
           nextEnv.dispose();
           return;
@@ -180,11 +186,14 @@ export function App() {
     workerRef.current = client;
 
     let cancelled = false;
+    const bootGen = ++snapshotGenRef.current;
     const initWorker = async () => {
       try {
-        await client.init(INITIAL_CONFIG);
-        const res = await client.loadPreset(INITIAL_PRESET);
-        if (cancelled) return;
+        const initP = client.init(INITIAL_CONFIG);
+        const loadP = client.loadPreset(INITIAL_PRESET);
+        await initP;
+        const res = await loadP;
+        if (cancelled || bootGen !== snapshotGenRef.current) return;
         const snap = res.snapshot;
         setChampion(snap.champion);
         setHistory(snap.history);
@@ -291,10 +300,11 @@ export function App() {
         history: IterationStats3D[];
         milestones: Array<{ iteration: number; genome: PolicyGenome3D }>;
         iteration: number;
+        championStale?: boolean;
       },
       adoptImmediately: boolean,
     ) => {
-      const improved = snap.champion.returnScore > bestReturnRef.current + 1.5;
+      const improved = !snap.championStale && snap.champion.returnScore > bestReturnRef.current + 1.5;
       if (improved) {
         bestReturnRef.current = snap.champion.returnScore;
         studioSfx.playNewRecord();
@@ -321,6 +331,8 @@ export function App() {
   const handleSelectRobot = useCallback(
     async (nextRobot: RobotId3D) => {
       if (nextRobot === configRef.current.robot) return;
+      const gen = ++snapshotGenRef.current;
+      ++trainLoopTokenRef.current;
       trainingRef.current = false;
       setIsTraining(false);
       setUseBaseline(false);
@@ -344,11 +356,14 @@ export function App() {
         try {
           setWorkerBusy(true);
           const res = await worker.loadPreset(preset);
+          if (gen !== snapshotGenRef.current) return;
           applyWorkerSnapshot(res.snapshot, true);
         } catch {
           // Local state already has preset
         } finally {
-          setWorkerBusy(false);
+          if (gen === snapshotGenRef.current) {
+            setWorkerBusy(false);
+          }
         }
       }
     },
@@ -356,6 +371,8 @@ export function App() {
   );
 
   const handleLoadPreset = useCallback(async () => {
+    const gen = ++snapshotGenRef.current;
+    ++trainLoopTokenRef.current;
     trainingRef.current = false;
     setIsTraining(false);
     setUseBaseline(false);
@@ -386,11 +403,14 @@ export function App() {
       try {
         setWorkerBusy(true);
         const res = await worker.loadPreset(preset);
+        if (gen !== snapshotGenRef.current) return;
         applyWorkerSnapshot(res.snapshot, true);
       } catch {
         // Ignore
       } finally {
-        setWorkerBusy(false);
+        if (gen === snapshotGenRef.current) {
+          setWorkerBusy(false);
+        }
       }
     }
   }, [applyWorkerSnapshot, showToast]);
@@ -434,6 +454,7 @@ export function App() {
   const handleToggleTrainLive = useCallback(() => {
     if (trainingRef.current) {
       trainingRef.current = false;
+      ++trainLoopTokenRef.current;
       setIsTraining(false);
       if (pendingChampionRef.current && !useBaselineRef.current && !milestoneViewRef.current) {
         activeGenomeRef.current = pendingChampionRef.current;
@@ -445,24 +466,31 @@ export function App() {
     const worker = workerRef.current;
     if (!worker) return;
 
+    const token = ++trainLoopTokenRef.current;
+    const startGen = snapshotGenRef.current;
     trainingRef.current = true;
     setIsTraining(true);
     setUseBaseline(false);
     setMilestoneView(null);
 
     const loop = async () => {
-      while (trainingRef.current) {
+      while (trainingRef.current && trainLoopTokenRef.current === token) {
         try {
           const res = await worker.stepIteration();
-          if (!trainingRef.current) {
+          if (snapshotGenRef.current !== startGen) {
+            break;
+          }
+          if (!trainingRef.current || trainLoopTokenRef.current !== token) {
             applyWorkerSnapshot(res.snapshot, true);
             break;
           }
           applyWorkerSnapshot(res.snapshot, false);
         } catch (err) {
-          trainingRef.current = false;
-          setIsTraining(false);
-          showToast(`Training error: ${err instanceof Error ? err.message : String(err)}`);
+          if (trainLoopTokenRef.current === token && snapshotGenRef.current === startGen) {
+            trainingRef.current = false;
+            setIsTraining(false);
+            showToast(`Training error: ${err instanceof Error ? err.message : String(err)}`);
+          }
           break;
         }
       }
@@ -474,9 +502,10 @@ export function App() {
     const worker = workerRef.current;
     if (!worker || isBursting) return;
 
-    const wasTraining = trainingRef.current;
-    if (wasTraining) {
+    const burstGen = snapshotGenRef.current;
+    if (trainingRef.current) {
       trainingRef.current = false;
+      ++trainLoopTokenRef.current;
       setIsTraining(false);
     }
 
@@ -487,13 +516,17 @@ export function App() {
 
     try {
       const res = await worker.stepBurst(5, (progress) => {
+        if (burstGen !== snapshotGenRef.current) return;
         setBurstProgress({ completed: progress.completed, total: progress.total });
         setIteration(progress.stats.iteration);
       });
+      if (burstGen !== snapshotGenRef.current) return;
       applyWorkerSnapshot(res.snapshot, true);
       showToast(`+5 Iterations complete · Best ${res.snapshot.champion.distance.toFixed(2)} m`);
     } catch (err) {
-      showToast(`Burst error: ${err instanceof Error ? err.message : String(err)}`);
+      if (burstGen === snapshotGenRef.current) {
+        showToast(`Burst error: ${err instanceof Error ? err.message : String(err)}`);
+      }
     } finally {
       setIsBursting(false);
       setBurstProgress(null);
@@ -512,6 +545,8 @@ export function App() {
   }, []);
 
   const handleResetTraining = useCallback(async () => {
+    const gen = ++snapshotGenRef.current;
+    ++trainLoopTokenRef.current;
     trainingRef.current = false;
     setIsTraining(false);
     setUseBaseline(false);
@@ -523,6 +558,7 @@ export function App() {
     try {
       setWorkerBusy(true);
       const res = await worker.reset(configRef.current);
+      if (gen !== snapshotGenRef.current) return;
       bestReturnRef.current = -Infinity;
       applyWorkerSnapshot(res.snapshot, true);
       if (envRef.current) {
@@ -532,13 +568,20 @@ export function App() {
       }
       showToast('Reset RL trainer to fresh Xavier policy');
     } catch (err) {
-      showToast(`Reset error: ${err instanceof Error ? err.message : String(err)}`);
+      if (gen === snapshotGenRef.current) {
+        showToast(`Reset error: ${err instanceof Error ? err.message : String(err)}`);
+      }
     } finally {
-      setWorkerBusy(false);
+      if (gen === snapshotGenRef.current) {
+        setWorkerBusy(false);
+      }
     }
   }, [applyWorkerSnapshot, showToast]);
 
   const handleConfigPatch = useCallback((patch: Partial<RL3DConfig>) => {
+    if (patch.terrain !== undefined || patch.gravity !== undefined || patch.episodeSeconds !== undefined) {
+      bestReturnRef.current = -Infinity;
+    }
     setConfig((prev) => ({ ...prev, ...patch }));
     const worker = workerRef.current;
     if (worker) {
@@ -580,15 +623,8 @@ export function App() {
   const handleExportPolicy = useCallback(() => {
     const json = exportPolicyJson(activeGenomeRef.current, configRef.current);
     const blob = new Blob([json], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `mujoco-rl3d-${configRef.current.robot}-iter${iterationRef.current}.json`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    window.setTimeout(() => URL.revokeObjectURL(url), 4000);
-    showToast('Exported 3D policy JSON');
+    const filename = `mujoco-rl3d-${configRef.current.robot}-iter${iterationRef.current}.json`;
+    void deliverExportBlob(blob, filename, 'application/json', showToast);
   }, [showToast]);
 
   const handleImportPolicyText = useCallback(
@@ -599,33 +635,56 @@ export function App() {
         return;
       }
 
-      trainingRef.current = false;
-      setIsTraining(false);
-      setUseBaseline(false);
-      setMilestoneView(null);
-      pendingChampionRef.current = null;
-
       const { genome, configPatch } = parsed;
       const merged: RL3DConfig = {
         ...configRef.current,
         ...configPatch,
         hiddenLayers: configPatch.hiddenLayers ?? configRef.current.hiddenLayers,
       };
+      const targetMeta = ROBOT_META_3D[merged.robot];
+      if (targetMeta.obsDim !== genome.layerSizes[0] || targetMeta.actDim !== genome.layerSizes[3]) {
+        showToast(`Incompatible policy: expected ${targetMeta.obsDim}×${targetMeta.actDim} for ${targetMeta.name}.`);
+        return;
+      }
+
+      const gen = ++snapshotGenRef.current;
+      ++trainLoopTokenRef.current;
+      trainingRef.current = false;
+      setIsTraining(false);
+      setUseBaseline(false);
+      setMilestoneView(null);
+      pendingChampionRef.current = null;
+
       setConfig(merged);
-      setChampion(genome);
-      setIteration(genome.iteration);
-      activeGenomeRef.current = genome;
+      bestReturnRef.current = -Infinity;
 
       const worker = workerRef.current;
       if (worker) {
         try {
+          setWorkerBusy(true);
           await worker.updateConfig(merged);
-          await worker.injectPolicy(genome.weights, genome.obsMean, genome.obsStd);
-        } catch {
-          // Keep imported genome active on main thread even if worker rejected
+          const injectRes = await worker.injectPolicy(genome.weights, genome.obsMean, genome.obsStd);
+          if (gen !== snapshotGenRef.current) return;
+          applyWorkerSnapshot(injectRes.snapshot, true);
+        } catch (err) {
+          if (gen === snapshotGenRef.current) {
+            showToast(`Import failed: ${err instanceof Error ? err.message : String(err)}`);
+          }
+          return;
+        } finally {
+          if (gen === snapshotGenRef.current) {
+            setWorkerBusy(false);
+          }
         }
+      } else {
+        setChampion(genome);
+        setHistory([]);
+        setMilestones([]);
+        setIteration(genome.iteration);
+        activeGenomeRef.current = genome;
       }
 
+      if (gen !== snapshotGenRef.current) return;
       if (envRef.current) {
         obsRef.current = envRef.current.reset();
         resetHoldRef.current = 0;
@@ -634,7 +693,7 @@ export function App() {
       studioSfx.playPresetLoaded();
       showToast(`Imported policy (${genome.id})`);
     },
-    [showToast],
+    [applyWorkerSnapshot, showToast],
   );
 
   const policyBadge = useMemo(() => {

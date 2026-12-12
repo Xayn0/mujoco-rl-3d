@@ -48,6 +48,10 @@ vi.mock('../../sim', () => {
     static async create(config: RL3DConfig) {
       return new MockMujocoRobotEnv(config);
     }
+    static async createAbortable(config: RL3DConfig, shouldAbort: () => boolean) {
+      if (shouldAbort()) return null;
+      return new MockMujocoRobotEnv(config);
+    }
     readonly config: RL3DConfig;
     readonly isAlive = true;
     readonly time = 0.32;

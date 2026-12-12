@@ -96,6 +96,15 @@ export class MujocoRobotEnv {
     return new MujocoRobotEnv(mj, config);
   }
 
+  static async createAbortable(
+    config: RL3DConfig,
+    shouldAbort: () => boolean,
+  ): Promise<MujocoRobotEnv | null> {
+    const mj = await loadMujocoModule();
+    if (shouldAbort()) return null;
+    return new MujocoRobotEnv(mj, config);
+  }
+
   readonly meta: RobotMeta3D;
   readonly config: RL3DConfig;
   readonly obsDim: number;
