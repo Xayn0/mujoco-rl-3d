@@ -12,7 +12,7 @@ export const POLICY_FORMAT_3D = 'mujoco-rl3d-policy-v1';
 
 const ROBOTS: RobotId3D[] = ['ant3d', 'quadruped3d', 'humanoid3d'];
 const ALGORITHMS: Algorithm3DId[] = ['ars', 'sep-cma-es', 'openai-es'];
-const TERRAINS: Terrain3DId[] = ['flat', 'bumps', 'blocks'];
+const TERRAINS: Terrain3DId[] = ['flat', 'bumps', 'blocks', 'ramps', 'slalom'];
 
 /** Hard caps that keep a hostile file from allocating absurd arrays. */
 const MAX_JSON_CHARS = 16_000_000;

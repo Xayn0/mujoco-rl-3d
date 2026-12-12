@@ -6,7 +6,7 @@ export type RobotId3D = 'ant3d' | 'quadruped3d' | 'humanoid3d';
 /**
  * 3D terrain geometries generated in MJCF scenes.
  */
-export type Terrain3DId = 'flat' | 'bumps' | 'blocks';
+export type Terrain3DId = 'flat' | 'bumps' | 'blocks' | 'ramps' | 'slalom';
 
 /**
  * Gradient-free PhD policy-search and evolutionary RL algorithms running inside the WebWorker.
@@ -254,3 +254,22 @@ export const DEFAULT_CREATOR_CONFIG_3D: CreatorConfig3D = {
   showBrainHud: true,
   watermark: '@xayn0',
 };
+
+/**
+ * One-tap gravity presets (m/s^2, positive = downward).
+ */
+export const GRAVITY_PRESETS_3D: ReadonlyArray<{ id: string; label: string; gravity: number }> = [
+  { id: 'earth', label: 'Earth', gravity: 9.81 },
+  { id: 'moon', label: 'Moon', gravity: 1.62 },
+  { id: 'mars', label: 'Mars', gravity: 3.71 },
+  { id: 'heavy', label: '2x Heavy', gravity: 19.62 },
+];
+
+/**
+ * Live playback speed multipliers applied to the fixed-timestep physics accumulator.
+ */
+export const PLAYBACK_SPEEDS_3D: ReadonlyArray<{ value: number; label: string }> = [
+  { value: 0.5, label: '0.5x Slow-Mo' },
+  { value: 1, label: '1x' },
+  { value: 1.5, label: '1.5x' },
+];

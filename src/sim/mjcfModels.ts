@@ -167,8 +167,64 @@ function terrainGeoms(terrain: Terrain3DId): string {
       )
       .join('');
   }
+  if (terrain === 'ramps') {
+    // Smooth ascending wedge -> plateau -> descending wedge humps; every slab is a world box whose
+    // top face runs exactly from (xa, za) to (xb, zb) so the surface is continuous with the floor.
+    const halfWidth = 1.1;
+    const thick = 0.06;
+    const slab = (name: string, xa: number, za: number, xb: number, zb: number, rgba: string): string => {
+      const dx = xb - xa;
+      const dz = zb - za;
+      const len = Math.hypot(dx, dz);
+      const nx = -dz / len;
+      const nz = dx / len;
+      const pitch = -Math.atan2(dz, dx);
+      const cx = (xa + xb) / 2 - nx * thick;
+      const cz = (za + zb) / 2 - nz * thick;
+      return `
+    <geom name="${name}" type="box" pos="${vec(cx, 0, cz)}" euler="${vec(0, pitch, 0)}" size="${vec(len / 2 + 0.04, halfWidth, thick)}" contype="1" conaffinity="1" rgba="${rgba}" friction="1.1 0.02 0.01"/>`;
+    };
+    const humps = [
+      { x0: 2.0, h: 0.08, run: 1.3, top: 0.7 },
+      { x0: 6.2, h: 0.12, run: 1.5, top: 0.9 },
+      { x0: 10.8, h: 0.1, run: 1.4, top: 0.8 },
+    ];
+    return humps
+      .map(({ x0, h, run, top }, i) => {
+        const x1 = x0 + run;
+        const x2 = x1 + top;
+        const x3 = x2 + run;
+        return (
+          slab(`ramp_up_${i}`, x0, 0, x1, h, '0.2 0.85 0.75 1') +
+          slab(`ramp_top_${i}`, x1, h, x2, h, '0.16 0.6 0.95 1') +
+          slab(`ramp_down_${i}`, x2, h, x3, 0, '0.2 0.85 0.75 1')
+        );
+      })
+      .join('');
+  }
+  if (terrain === 'slalom') {
+    // Staggered neon pillars flanking the runway: a straight gait threads the gaps, a drifting one clips them.
+    return Array.from({ length: SLALOM_PILLARS }, (_, i) => {
+      const y = (i % 2 === 0 ? 1 : -1) * 0.78;
+      const rgba = i % 2 === 0 ? '0.95 0.2 0.85 1' : '0.2 0.9 1 1';
+      return `
+    <geom name="pillar_${i}" type="cylinder" pos="${vec(2.2 + i * 1.5, y, 0.45)}" size="0.1 0.45" contype="1" conaffinity="1" rgba="${rgba}" friction="0.6 0.02 0.01"/>`;
+    }).join('');
+  }
   return '';
 }
+
+/** Neon pillars generated for the 'slalom' terrain. */
+export const SLALOM_PILLARS = 8;
+
+/** Number of static obstacle geoms each terrain adds to the world body. */
+export const TERRAIN_OBSTACLE_COUNT: Record<Terrain3DId, number> = {
+  flat: 0,
+  bumps: 6,
+  blocks: 8,
+  ramps: 9,
+  slalom: SLALOM_PILLARS,
+};
 
 function ballBodies(): string {
   return Array.from(

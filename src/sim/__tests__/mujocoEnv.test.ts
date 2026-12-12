@@ -10,12 +10,12 @@ import {
   type SimFrame3D,
   type Terrain3DId,
 } from '../../types/rl3d';
-import { buildRobotMjcfXml } from '../mjcfModels';
+import { TERRAIN_OBSTACLE_COUNT, buildRobotMjcfXml } from '../mjcfModels';
 import { loadMujocoModule } from '../mujocoLoader';
 import { CONTROL_DT, MujocoRobotEnv } from '../mujocoEnv';
 
 const ROBOTS: RobotId3D[] = ['ant3d', 'quadruped3d', 'humanoid3d'];
-const TERRAINS: Terrain3DId[] = ['flat', 'bumps', 'blocks'];
+const TERRAINS: Terrain3DId[] = ['flat', 'bumps', 'blocks', 'ramps', 'slalom'];
 const EXPECTED_FEET: Record<RobotId3D, number> = { ant3d: 4, quadruped3d: 4, humanoid3d: 2 };
 
 let mj: MainModule;
@@ -134,7 +134,7 @@ describe.each(ROBOTS)('MujocoRobotEnv %s', (robot) => {
         Array.from({ length: EXPECTED_FEET[robot] }, (_, i) => `foot_${i}`),
       );
       expect(byRole('ball').map((s) => s.name)).toEqual(['ball_0_geom', 'ball_1_geom', 'ball_2_geom', 'ball_3_geom']);
-      expect(byRole('obstacle').length).toBe(terrain === 'flat' ? 0 : terrain === 'bumps' ? 6 : 8);
+      expect(byRole('obstacle').length).toBe(TERRAIN_OBSTACLE_COUNT[terrain]);
       // Every actuator drives at least one visible limb/foot geom.
       const driven = new Set(specs.map((s) => s.actuatorIndex).filter((a) => a !== undefined));
       expect(driven.size).toBe(meta.actDim);
