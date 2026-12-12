@@ -1,10 +1,10 @@
 /**
- * Bakes REAL trained MuJoCo 4.1.0 locomotion champions into src/rl/presets.ts.
+ * Bakes REAL trained MuJoCo 4.1.0 locomotion champions into src/rl/data/trained-presets.json.
  *
  *   npx vite-node scripts/train-mujoco-presets.ts
  *   npx vite-node scripts/train-mujoco-presets.ts -- --robots=humanoid3d --algos=ars,sep-cma-es --iters=150
  *   npx vite-node scripts/train-mujoco-presets.ts -- --robots=ant3d --no-write   (cache only, for parallel runs)
- *   npx vite-node scripts/train-mujoco-presets.ts -- --assemble                  (write presets.ts from cache)
+ *   npx vite-node scripts/train-mujoco-presets.ts -- --assemble                  (write the JSON from cache)
  *
  * Every robot is trained on flat terrain (8 s episodes, g = 9.81) with each requested algorithm.
  * Candidate champions are rounded to 4 decimals and re-evaluated in the real MujocoRobotEnv, plus
@@ -14,7 +14,13 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createRng } from '../src/rl/prng';
+import {
+  PRESET_ROBOTS,
+  TRAINED_PRESETS_FORMAT,
+  encodeTrainedPreset,
+  formatPresetJson,
+  type TrainedPresetsFile,
+} from '../src/rl/presetFormat';
 import { RL3DTrainer } from '../src/rl/trainers';
 import { evaluateGenomeHeadless } from '../src/sim/evaluator';
 import { CONTROL_DT, MujocoRobotEnv } from '../src/sim/mujocoEnv';
@@ -26,12 +32,14 @@ import {
   type PolicyGenome3D,
   type RL3DConfig,
   type RobotId3D,
+  type TrainedPreset3D,
 } from '../src/types/rl3d';
+import { cliFlag as flag, distinctChampions, finalizeGenome, r4, robustScore, roundGenome } from './lib/bakeUtils';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const CACHE_DIR = join(ROOT, 'node_modules', '.cache', 'mujoco-rl3d-presets');
-const PRESETS_PATH = join(ROOT, 'src', 'rl', 'presets.ts');
-const ROBOTS: RobotId3D[] = ['ant3d', 'quadruped3d', 'humanoid3d'];
+const PRESETS_PATH = join(ROOT, 'src', 'rl', 'data', 'trained-presets.json');
+const ROBOTS = PRESET_ROBOTS;
 
 /** Benchmarks the baked (rounded) champion must clear; mirrored in convergence3d.test.ts. */
 const TARGETS: Record<RobotId3D, { distance: number; survived: number; margin: number }> = {
@@ -40,18 +48,9 @@ const TARGETS: Record<RobotId3D, { distance: number; survived: number; margin: n
   humanoid3d: { distance: 3.5, survived: 7.5, margin: 2.0 },
 };
 const SNAPSHOT_ITERATIONS = [1, 10, 25, 50];
-const JITTER_TRIALS = 3;
-const JITTER_STD = 1e-4;
 
 // ------------------------------------------------------------------ CLI
 
-const argv = process.argv.slice(2);
-const flag = (name: string): string | undefined => {
-  const hit = argv.find((a) => a === `--${name}` || a.startsWith(`--${name}=`));
-  if (!hit) return undefined;
-  const eq = hit.indexOf('=');
-  return eq < 0 ? 'true' : hit.slice(eq + 1);
-};
 const robots = (flag('robots')?.split(',') ?? ROBOTS) as RobotId3D[];
 const algos = (flag('algos')?.split(',') ?? ['ars', 'sep-cma-es']) as Algorithm3DId[];
 const iters = Number(flag('iters') ?? 150);
@@ -59,21 +58,6 @@ const assembleOnly = flag('assemble') === 'true';
 const write = flag('no-write') !== 'true';
 
 // ------------------------------------------------------------------ helpers
-
-const r4 = (v: number): number => {
-  const r = Math.round(v * 1e4) / 1e4;
-  return Object.is(r, -0) ? 0 : r;
-};
-
-function roundGenome(g: PolicyGenome3D): PolicyGenome3D {
-  return {
-    ...g,
-    weights: g.weights.map(r4),
-    layerSizes: g.layerSizes.slice(),
-    obsMean: g.obsMean?.map(r4),
-    obsStd: g.obsStd?.map(r4),
-  };
-}
 
 interface Diagnostics {
   meanUp: number;
@@ -109,33 +93,6 @@ function evalWithDiagnostics(env: MujocoRobotEnv, genome: PolicyGenome3D, config
     yawDeg: (yaw * 180) / Math.PI,
   };
   return { res, diag };
-}
-
-/** Re-evaluates rounded weights; stats on the returned genome are exactly what tests will measure. */
-function finalizeGenome(env: MujocoRobotEnv, g: PolicyGenome3D, config: RL3DConfig): PolicyGenome3D {
-  const rg = roundGenome(g);
-  const res = evaluateGenomeHeadless(env, rg, config);
-  return {
-    ...rg,
-    returnScore: r4(res.returnScore),
-    distance: r4(res.distance),
-    meanSpeed: r4(res.meanSpeed),
-    survivedSeconds: r4(res.survivedSeconds),
-  };
-}
-
-/** Worst-case (rounded + jittered replays) distance, or -Infinity if any replay falls early. */
-function robustScore(env: MujocoRobotEnv, g: PolicyGenome3D, config: RL3DConfig, minSurvived: number): number {
-  const rg = roundGenome(g);
-  let worst = Infinity;
-  const rng = createRng(0x5eed).fork(g.iteration);
-  for (let t = 0; t <= JITTER_TRIALS; t++) {
-    const trial = t === 0 ? rg : { ...rg, weights: rg.weights.map((w) => w + JITTER_STD * rng.gaussian()) };
-    const res = evaluateGenomeHeadless(env, trial, config);
-    if (res.survivedSeconds < minSurvived) return -Infinity;
-    worst = Math.min(worst, res.distance);
-  }
-  return worst;
 }
 
 interface CachedRobot {
@@ -182,14 +139,7 @@ async function trainRobot(robot: RobotId3D): Promise<CachedRobot> {
       const history = trainer.getHistory();
 
       // Distinct champions over the second half of training are the candidate pool.
-      const seen = new Set<PolicyGenome3D>();
-      const candidates: PolicyGenome3D[] = [];
-      for (const h of history.slice(Math.floor(history.length / 2))) {
-        if (!seen.has(h.champion)) {
-          seen.add(h.champion);
-          candidates.push(h.champion);
-        }
-      }
+      const candidates = distinctChampions(history, Math.floor(history.length / 2));
       let pick: PolicyGenome3D | null = null;
       let pickScore = -Infinity;
       for (const c of candidates) {
@@ -271,93 +221,40 @@ async function trainRobot(robot: RobotId3D): Promise<CachedRobot> {
   return best!;
 }
 
-// ------------------------------------------------------------------ code generation
+// ------------------------------------------------------------------ JSON output
 
-const num = (v: number): string => String(r4(v));
-const arr = (vs: number[]): string => `[${vs.map(num).join(',')}]`;
-
-function genomeLiteral(g: PolicyGenome3D): string {
-  return `{
-  id: ${JSON.stringify(g.id)},
-  weights: ${arr(g.weights)},
-  layerSizes: ${JSON.stringify(g.layerSizes)},
-  obsMean: ${arr(g.obsMean ?? [])},
-  obsStd: ${arr(g.obsStd ?? [])},
-  iteration: ${g.iteration},
-  returnScore: ${num(g.returnScore)},
-  distance: ${num(g.distance)},
-  meanSpeed: ${num(g.meanSpeed)},
-  survivedSeconds: ${num(g.survivedSeconds)},
-}`;
-}
-
-function robotBlock(c: CachedRobot): string {
-  const P = c.robot.toUpperCase();
-  const lines: string[] = [];
-  lines.push(`// ${c.robot}: ${c.algorithm}, ${c.iterations} iterations, picked champion from iteration ${c.champion.iteration}.`);
-  lines.push(`const ${P}_BASELINE: PolicyGenome3D = ${genomeLiteral(c.baseline)};`);
-  const snapRefs = new Map<number, string>([[1, `${P}_BASELINE`]]);
-  for (const s of c.snapshots) {
-    if (s.iteration === 1) continue;
-    const name = `${P}_IT${s.iteration}`;
-    snapRefs.set(s.iteration, name);
-    lines.push(`const ${name}: PolicyGenome3D = ${genomeLiteral(s.genome)};`);
-  }
-  lines.push(`const ${P}_CHAMPION: PolicyGenome3D = ${genomeLiteral(c.champion)};`);
-  snapRefs.set(c.champion.iteration, `${P}_CHAMPION`);
-  const snapIters = [...snapRefs.keys()].sort((a, b) => a - b);
-  // History rows reference the latest baked genome at or before their iteration (shared, never duplicated);
-  // the row's own metrics are the real per-iteration training statistics.
-  const refFor = (it: number): string => {
-    let ref = `${P}_BASELINE`;
-    for (const s of snapIters) if (s <= it) ref = snapRefs.get(s)!;
-    return ref;
+/** Rebuilds the in-memory preset: each history row shares the latest baked genome at or before its iteration. */
+function toPreset(c: CachedRobot): TrainedPreset3D {
+  const byIteration = new Map<number, PolicyGenome3D>([[1, c.baseline]]);
+  for (const snap of c.snapshots) if (snap.iteration !== 1) byIteration.set(snap.iteration, snap.genome);
+  byIteration.set(c.champion.iteration, c.champion);
+  const iterations = [...byIteration.keys()].sort((a, b) => a - b);
+  const genomeAt = (it: number): PolicyGenome3D => {
+    let g = c.baseline;
+    for (const s of iterations) if (s <= it) g = byIteration.get(s)!;
+    return g;
   };
-  const historyRows = c.history
-    .map((h) => `h(${h.iteration},${num(h.bestReturn)},${num(h.meanReturn)},${num(h.bestDistance)},${num(h.meanSpeed)},${num(h.sigma)},${h.elapsedPhysicsSteps},${refFor(h.iteration)})`)
-    .join(',\n    ');
-  const label = `${ROBOT_META_3D[c.robot].name} - ${c.champion.distance.toFixed(2)} m in 8 s (${c.algorithm.toUpperCase()}, it ${c.champion.iteration})`;
-  lines.push(`const ${P}_PRESET: TrainedPreset3D = {
-  robot: '${c.robot}',
-  label: ${JSON.stringify(label)},
-  config: ${JSON.stringify(c.config)},
-  baseline: ${P}_BASELINE,
-  champion: ${P}_CHAMPION,
-  history: [
-    ${historyRows},
-  ],
-  milestones: [${snapIters.map((it) => `{ iteration: ${it}, genome: ${snapRefs.get(it)} }`).join(', ')}],
-};`);
-  return lines.join('\n\n');
+  return {
+    robot: c.robot,
+    label: `${ROBOT_META_3D[c.robot].name} - ${c.champion.distance.toFixed(2)} m in 8 s (${c.algorithm.toUpperCase()}, it ${c.champion.iteration})`,
+    config: c.config,
+    baseline: c.baseline,
+    champion: c.champion,
+    history: c.history.map((h) => ({ ...h, champion: genomeAt(h.iteration) })),
+    milestones: iterations.map((it) => ({ iteration: it, genome: byIteration.get(it)! })),
+  };
 }
 
 function writePresets(results: Record<RobotId3D, CachedRobot>): void {
-  const src = `/* eslint-disable */
-// AUTO-GENERATED by scripts/train-mujoco-presets.ts - do not edit by hand.
-// Real MuJoCo 4.1.0 RL champions trained headlessly on flat terrain (8 s episodes, g = 9.81).
-// Weights / observation statistics are rounded to 4 decimals and every reported metric was
-// re-measured from these exact rounded weights inside MujocoRobotEnv.
-import type { IterationStats3D, PolicyGenome3D, RobotId3D, TrainedPreset3D } from '../types/rl3d';
-
-const h = (
-  iteration: number,
-  bestReturn: number,
-  meanReturn: number,
-  bestDistance: number,
-  meanSpeed: number,
-  sigma: number,
-  elapsedPhysicsSteps: number,
-  champion: PolicyGenome3D,
-): IterationStats3D => ({ iteration, bestReturn, meanReturn, bestDistance, meanSpeed, sigma, elapsedPhysicsSteps, champion });
-
-${ROBOTS.map((r) => robotBlock(results[r])).join('\n\n')}
-
-export const TRAINED_PRESETS_3D: Record<RobotId3D, TrainedPreset3D> = {
-  ant3d: ANT3D_PRESET,
-  quadruped3d: QUADRUPED3D_PRESET,
-  humanoid3d: HUMANOID3D_PRESET,
-};
-`;
+  const record = (robot: RobotId3D) => encodeTrainedPreset(toPreset(results[robot]), results[robot].iterations);
+  const file: TrainedPresetsFile = {
+    format: TRAINED_PRESETS_FORMAT,
+    generator: 'scripts/train-mujoco-presets.ts',
+    description:
+      'Real MuJoCo 4.1.0 RL champions trained headlessly on flat terrain (8 s episodes, g = 9.81). Weights and observation statistics are rounded to 4 decimals; every reported metric was re-measured from these exact rounded weights inside MujocoRobotEnv.',
+    presets: { ant3d: record('ant3d'), quadruped3d: record('quadruped3d'), humanoid3d: record('humanoid3d') },
+  };
+  const src = formatPresetJson(file);
   writeFileSync(PRESETS_PATH, src);
   console.log(`wrote ${PRESETS_PATH} (${(Buffer.byteLength(src) / 1024).toFixed(1)} KB)`);
 }
