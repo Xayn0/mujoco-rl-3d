@@ -1,7 +1,7 @@
 {
-  "name": "MuJoCo RL 3D Studio",
+  "name": "MuJoCo RL 3D",
   "short_name": "MuJoCo 3D",
-  "description": "Real-time 3D MuJoCo WASM robotics and deep reinforcement learning studio.",
+  "description": "Evolution-strategies policy search for 3D legged robots in MuJoCo (WebAssembly).",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",

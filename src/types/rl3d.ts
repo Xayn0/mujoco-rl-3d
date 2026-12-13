@@ -9,7 +9,7 @@ export type RobotId3D = 'ant3d' | 'quadruped3d' | 'humanoid3d';
 export type Terrain3DId = 'flat' | 'bumps' | 'blocks' | 'ramps' | 'slalom';
 
 /**
- * Gradient-free PhD policy-search and evolutionary RL algorithms running inside the WebWorker.
+ * Gradient-free policy-search algorithms (evolution strategies) run by RL3DTrainer.
  */
 export type Algorithm3DId = 'ars' | 'sep-cma-es' | 'openai-es';
 
@@ -27,7 +27,6 @@ export type PerturbTool3D = 'cannon' | 'tug';
  * Authoritative morphology & policy shape metadata for each 3D MuJoCo robot.
  * Observation layout invariant (11 + 2 * actDim):
  *   [torsoZ - nominalZ, qw, qx, qy, qz, vx, vy, vz, wx, wy, wz, ...q_rel(actDim), ...qd(actDim)]
- * Wait — extended cleanly with foot/phase telemetry or kept strictly matching ROBOT_META_3D!
  */
 export interface RobotMeta3D {
   id: RobotId3D;
@@ -44,7 +43,7 @@ export const ROBOT_META_3D: Record<RobotId3D, RobotMeta3D> = {
   ant3d: {
     id: 'ant3d',
     name: 'Ant-3D Explorer',
-    tagline: '8-DOF 3D spider quadruped mastering high-speed omnidirectional diagonal gaits',
+    tagline: '8-DOF spider-style quadruped with hip and ankle joints',
     obsDim: 27,
     actDim: 8,
     actuatorLabels: [
@@ -63,7 +62,7 @@ export const ROBOT_META_3D: Record<RobotId3D, RobotMeta3D> = {
   quadruped3d: {
     id: 'quadruped3d',
     name: 'Spot-X Quadruped',
-    tagline: '8-DOF Boston-style quadruped robot dog learning dynamic trotting & disturbance recovery',
+    tagline: '8-DOF quadruped with hip and knee joints',
     obsDim: 27,
     actDim: 8,
     actuatorLabels: [
@@ -82,7 +81,7 @@ export const ROBOT_META_3D: Record<RobotId3D, RobotMeta3D> = {
   humanoid3d: {
     id: 'humanoid3d',
     name: 'Humanoid-3D',
-    tagline: '10-DOF 3D articulated biped balancing roll, pitch & yaw with active hip/knee/ankle torque',
+    tagline: '10-DOF biped with hip, knee, ankle and arm joints',
     obsDim: 31,
     actDim: 10,
     actuatorLabels: [
@@ -230,12 +229,12 @@ export interface TrainedPreset3D {
 }
 
 /**
- * Creator Studio aspect framing ratios.
+ * Stage aspect-ratio presets for viewing and capture.
  */
 export type CreatorAspect3D = 'studio' | 'reels-9-16' | 'youtube-16-9' | 'square-1-1';
 
 /**
- * Creator Studio 3D overlay & social video export options.
+ * Stage framing, physics overlays and capture options.
  */
 export interface CreatorConfig3D {
   aspect: CreatorAspect3D;

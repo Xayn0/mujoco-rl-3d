@@ -10,7 +10,7 @@ export interface EvolutionStoryStage {
   title: string;
   genome: PolicyGenome3D;
   durationSec: number;
-  /** Cinematic chapter banner headline, e.g. "GEN 1 · 0.37m". */
+  /** Chapter banner headline, e.g. "GEN 1 · 0.37m". */
   headline: string;
 }
 

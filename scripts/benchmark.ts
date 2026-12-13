@@ -1,0 +1,181 @@
+/**
+ * Reproducible headless benchmark: trains every (robot, algorithm) pair from scratch in real MuJoCo
+ * 4.1.0 (WASM, Node) with fixed seeds and writes a results table.
+ *
+ *   npx vite-node scripts/benchmark.ts
+ *   npx vite-node scripts/benchmark.ts -- --iters=60 --seeds=1,2,3 --robots=quadruped3d --algos=ars,openai-es
+ *   npx vite-node scripts/benchmark.ts -- --out=docs/benchmark   (default output directory)
+ *
+ * Settings are the app defaults (DEFAULT_RL3D_CONFIG): population 24, sigma 0.14, learning rate 0.06,
+ * elite fraction 0.35, MLP obs -> 16 -> 12 -> act, flat terrain, g = 9.81, 8 s episodes. Rollouts use the
+ * same evaluateGenomeHeadless() fast path as the WebWorker (parity with step() is covered by tests).
+ * Rollouts are deterministic, so the same seeds reproduce the same numbers on the same platform
+ * (floating-point libm differences across CPUs / Node versions can shift results slightly).
+ */
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { arch, cpus, platform } from 'node:os';
+import { join } from 'node:path';
+import { RL3DTrainer } from '../src/rl/trainers';
+import { evaluateGenomeHeadless } from '../src/sim/evaluator';
+import { MujocoRobotEnv } from '../src/sim/mujocoEnv';
+import {
+  DEFAULT_RL3D_CONFIG,
+  ROBOT_META_3D,
+  type Algorithm3DId,
+  type PolicyGenome3D,
+  type RL3DConfig,
+  type RobotId3D,
+} from '../src/types/rl3d';
+import { cliFlag } from './lib/bakeUtils';
+
+const ALL_ROBOTS: RobotId3D[] = ['quadruped3d', 'ant3d', 'humanoid3d'];
+const ALL_ALGOS: Algorithm3DId[] = ['ars', 'sep-cma-es', 'openai-es'];
+const ALGO_LABEL: Record<Algorithm3DId, string> = { ars: 'ARS V2-t', 'sep-cma-es': 'Sep-CMA-ES', 'openai-es': 'OpenAI-ES' };
+
+const robots = (cliFlag('robots')?.split(',') ?? ALL_ROBOTS) as RobotId3D[];
+const algos = (cliFlag('algos')?.split(',') ?? ALL_ALGOS) as Algorithm3DId[];
+const iters = Number(cliFlag('iters') ?? 40);
+const seeds = (cliFlag('seeds')?.split(',') ?? ['1', '2', '3']).map(Number);
+const outDir = cliFlag('out') ?? 'docs/benchmark';
+/** Iterations at which the best-so-far curve is sampled for the table. */
+const checkpoints = [1, Math.round(iters / 4), Math.round(iters / 2), iters].filter((v, i, a) => v >= 1 && a.indexOf(v) === i);
+
+interface RunResult {
+  robot: RobotId3D;
+  algorithm: Algorithm3DId;
+  seed: number;
+  /** Best-so-far champion return at each checkpoint iteration. */
+  curve: Array<{ iteration: number; bestReturn: number; distance: number }>;
+  champion: { returnScore: number; distance: number; meanSpeed: number; survivedSeconds: number; iteration: number };
+  /** Re-evaluation of the final champion in a fresh env (must equal the training-time score). */
+  replayDistance: number;
+  episodes: number;
+  physicsSteps: number;
+  seconds: number;
+}
+
+async function runOne(robot: RobotId3D, algorithm: Algorithm3DId, seed: number): Promise<RunResult> {
+  const config: RL3DConfig = { ...DEFAULT_RL3D_CONFIG, robot, algorithm, seed, terrain: 'flat', gravity: 9.81, episodeSeconds: 8 };
+  const env = await MujocoRobotEnv.create(config);
+  try {
+    const trainer = new RL3DTrainer(config);
+    let episodes = 0;
+    const evaluator = (g: PolicyGenome3D, c: RL3DConfig, onObs?: (o: number[]) => void) => {
+      episodes += 1;
+      return evaluateGenomeHeadless(env, g, c, onObs);
+    };
+    const curve: RunResult['curve'] = [];
+    const t0 = performance.now();
+    for (let i = 1; i <= iters; i++) {
+      trainer.stepIteration(evaluator);
+      if (checkpoints.includes(i)) {
+        const c = trainer.getChampion();
+        curve.push({ iteration: i, bestReturn: c.returnScore, distance: c.distance });
+      }
+    }
+    const seconds = (performance.now() - t0) / 1000;
+    const champ = trainer.getChampion();
+    const replayEnv = await MujocoRobotEnv.create(config);
+    const replay = evaluateGenomeHeadless(replayEnv, champ, config);
+    replayEnv.dispose();
+    return {
+      robot,
+      algorithm,
+      seed,
+      curve,
+      champion: {
+        returnScore: champ.returnScore,
+        distance: champ.distance,
+        meanSpeed: champ.meanSpeed,
+        survivedSeconds: champ.survivedSeconds,
+        iteration: champ.iteration,
+      },
+      replayDistance: replay.distance,
+      episodes,
+      physicsSteps: trainer.getSnapshot().totalPhysicsSteps,
+      seconds,
+    };
+  } finally {
+    env.dispose();
+  }
+}
+
+const meanOf = (v: number[]) => v.reduce((s, x) => s + x, 0) / v.length;
+const stdOf = (v: number[]) => {
+  const m = meanOf(v);
+  return Math.sqrt(v.reduce((s, x) => s + (x - m) * (x - m), 0) / v.length);
+};
+const pm = (v: number[], digits: number) => `${meanOf(v).toFixed(digits)} ± ${stdOf(v).toFixed(digits)}`;
+
+function markdown(results: RunResult[], totalSeconds: number): string {
+  const cpu = cpus()[0]?.model.trim() ?? 'unknown CPU';
+  const lines: string[] = [];
+  lines.push('# Headless training benchmark');
+  lines.push('');
+  lines.push(`Generated by \`scripts/benchmark.ts\` on ${new Date().toISOString().slice(0, 10)}.`);
+  lines.push('');
+  lines.push(`- Hardware: ${cpu}, ${platform()} ${arch()}, Node ${process.version}, single thread`);
+  lines.push(
+    `- Settings: ${iters} iterations from a fresh Xavier-initialised policy, seeds ${seeds.join(', ')}, population ${DEFAULT_RL3D_CONFIG.populationSize}, ` +
+      `sigma ${DEFAULT_RL3D_CONFIG.sigma}, learning rate ${DEFAULT_RL3D_CONFIG.learningRate}, elite fraction ${DEFAULT_RL3D_CONFIG.eliteFraction}, ` +
+      `MLP [${DEFAULT_RL3D_CONFIG.hiddenLayers.join(', ')}], flat terrain, g = 9.81, 8 s episodes (500 control steps x 4 MuJoCo substeps)`,
+  );
+  lines.push(`- Total wall time: ${(totalSeconds / 60).toFixed(1)} min`);
+  lines.push('');
+  const replayed = results.every((r) => Math.abs(r.replayDistance - r.champion.distance) < 1e-9);
+  lines.push('Values are mean ± std over seeds of the best-so-far champion. Rollouts are deterministic, so a');
+  lines.push(
+    replayed
+      ? "champion's training score is exact: every final champion was replayed in a fresh env and matched."
+      : 'WARNING: at least one final champion did not reproduce its training score on replay (see results.json).',
+  );
+  lines.push('');
+  for (const robot of robots) {
+    lines.push(`## ${ROBOT_META_3D[robot].name} (\`${robot}\`)`);
+    lines.push('');
+    const header = ['Algorithm', ...checkpoints.map((c) => `Return @ it ${c}`), `Distance @ it ${iters} (m)`, 'Survived (s)', 'Time / iter (s)'];
+    lines.push(`| ${header.join(' | ')} |`);
+    lines.push(`|${header.map(() => '---').join('|')}|`);
+    for (const algorithm of algos) {
+      const runs = results.filter((r) => r.robot === robot && r.algorithm === algorithm);
+      if (runs.length === 0) continue;
+      const cells = [
+        ALGO_LABEL[algorithm],
+        ...checkpoints.map((c) => pm(runs.map((r) => r.curve.find((p) => p.iteration === c)!.bestReturn), 1)),
+        pm(runs.map((r) => r.champion.distance), 2),
+        pm(runs.map((r) => r.champion.survivedSeconds), 2),
+        meanOf(runs.map((r) => r.seconds / iters)).toFixed(2),
+      ];
+      lines.push(`| ${cells.join(' | ')} |`);
+    }
+    lines.push('');
+  }
+  return lines.join('\n');
+}
+
+const results: RunResult[] = [];
+const tStart = performance.now();
+for (const robot of robots) {
+  for (const algorithm of algos) {
+    for (const seed of seeds) {
+      const r = await runOne(robot, algorithm, seed);
+      results.push(r);
+      const replayOk = Math.abs(r.replayDistance - r.champion.distance) < 1e-9;
+      console.log(
+        `[${robot}/${algorithm}/seed ${seed}] best R=${r.champion.returnScore.toFixed(1)} d=${r.champion.distance.toFixed(2)} m ` +
+          `surv=${r.champion.survivedSeconds.toFixed(2)} s (it ${r.champion.iteration}) | ${r.episodes} episodes, ` +
+          `${r.seconds.toFixed(0)} s | replay ${replayOk ? 'matches' : `MISMATCH ${r.replayDistance}`}`,
+      );
+      if (!replayOk) process.exitCode = 1;
+    }
+  }
+}
+const totalSeconds = (performance.now() - tStart) / 1000;
+mkdirSync(outDir, { recursive: true });
+const md = markdown(results, totalSeconds);
+writeFileSync(join(outDir, 'results.md'), `${md}\n`);
+writeFileSync(
+  join(outDir, 'results.json'),
+  `${JSON.stringify({ iters, seeds, checkpoints, config: DEFAULT_RL3D_CONFIG, cpu: cpus()[0]?.model.trim(), node: process.version, results }, null, 2)}\n`,
+);
+console.log(`\n${md}\nwrote ${join(outDir, 'results.md')} and results.json`);

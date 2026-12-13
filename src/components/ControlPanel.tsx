@@ -97,7 +97,7 @@ export function ControlPanel({
 
   return (
     <div className="studio-panel rounded-2xl p-3.5 space-y-3.5">
-      {/* Showcase Modes: LinkedIn reel + live 3-algorithm race */}
+      {/* Show modes: Evolution Story replay + live 3-algorithm race */}
       <div className="flex flex-wrap items-center gap-2">
         <button
           type="button"
