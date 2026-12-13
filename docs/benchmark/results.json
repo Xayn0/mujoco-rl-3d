@@ -1,0 +1,1060 @@
+{
+  "iters": 100,
+  "seeds": [
+    1,
+    2,
+    3
+  ],
+  "checkpoints": [
+    1,
+    25,
+    50,
+    100
+  ],
+  "config": {
+    "robot": "quadruped3d",
+    "algorithm": "ars",
+    "terrain": "flat",
+    "gravity": 9.81,
+    "populationSize": 24,
+    "eliteFraction": 0.35,
+    "sigma": 0.14,
+    "learningRate": 0.06,
+    "hiddenLayers": [
+      16,
+      12
+    ],
+    "episodeSeconds": 8,
+    "seed": 20261212
+  },
+  "cpu": "Intel(R) Core(TM) i7-10750H CPU @ 2.60GHz",
+  "node": "v24.21.0",
+  "results": [
+    {
+      "robot": "quadruped3d",
+      "algorithm": "ars",
+      "seed": 1,
+      "curve": [
+        {
+          "iteration": 1,
+          "bestReturn": 269.2014329153513,
+          "distance": 0.35346165995517953
+        },
+        {
+          "iteration": 25,
+          "bestReturn": 335.83215512633853,
+          "distance": 1.8362684681243047
+        },
+        {
+          "iteration": 50,
+          "bestReturn": 516.3837016982891,
+          "distance": 4.587239002743267
+        },
+        {
+          "iteration": 100,
+          "bestReturn": 902.4936250938151,
+          "distance": 11.257895700557551
+        }
+      ],
+      "champion": {
+        "returnScore": 902.4936250938151,
+        "distance": 11.257895700557551,
+        "meanSpeed": 1.4072369625696939,
+        "survivedSeconds": 8,
+        "iteration": 90
+      },
+      "replayDistance": 11.257895700557551,
+      "episodes": 2500,
+      "physicsSteps": 845074,
+      "seconds": 92.15411
+    },
+    {
+      "robot": "quadruped3d",
+      "algorithm": "ars",
+      "seed": 2,
+      "curve": [
+        {
+          "iteration": 1,
+          "bestReturn": 253.4417369738988,
+          "distance": 0.06490766659404056
+        },
+        {
+          "iteration": 25,
+          "bestReturn": 286.2779619022937,
+          "distance": 0.9807372732499441
+        },
+        {
+          "iteration": 50,
+          "bestReturn": 286.2779619022937,
+          "distance": 0.9807372732499441
+        },
+        {
+          "iteration": 100,
+          "bestReturn": 298.4918659473149,
+          "distance": 1.2080376783133773
+        }
+      ],
+      "champion": {
+        "returnScore": 298.4918659473149,
+        "distance": 1.2080376783133773,
+        "meanSpeed": 0.15100470978917216,
+        "survivedSeconds": 8,
+        "iteration": 62
+      },
+      "replayDistance": 1.2080376783133773,
+      "episodes": 2500,
+      "physicsSteps": 774628,
+      "seconds": 79.4481805
+    },
+    {
+      "robot": "quadruped3d",
+      "algorithm": "ars",
+      "seed": 3,
+      "curve": [
+        {
+          "iteration": 1,
+          "bestReturn": 333.61740002391423,
+          "distance": 1.6636311517331697
+        },
+        {
+          "iteration": 25,
+          "bestReturn": 353.3462190609804,
+          "distance": 1.977849162821364
+        },
+        {
+          "iteration": 50,
+          "bestReturn": 499.25472829375906,
+          "distance": 4.484979874552927
+        },
+        {
+          "iteration": 100,
+          "bestReturn": 887.3617350460739,
+          "distance": 10.444589664489493
+        }
+      ],
+      "champion": {
+        "returnScore": 887.3617350460739,
+        "distance": 10.444589664489493,
+        "meanSpeed": 1.3055737080611867,
+        "survivedSeconds": 8,
+        "iteration": 99
+      },
+      "replayDistance": 10.444589664489493,
+      "episodes": 2500,
+      "physicsSteps": 868392,
+      "seconds": 82.4290455
+    },
+    {
+      "robot": "quadruped3d",
+      "algorithm": "sep-cma-es",
+      "seed": 1,
+      "curve": [
+        {
+          "iteration": 1,
+          "bestReturn": 269.2014329153513,
+          "distance": 0.35346165995517953
+        },
+        {
+          "iteration": 25,
+          "bestReturn": 554.5111028292433,
+          "distance": 5.405492183266572
+        },
+        {
+          "iteration": 50,
+          "bestReturn": 747.118162865542,
+          "distance": 8.350980106745997
+        },
+        {
+          "iteration": 100,
+          "bestReturn": 1142.7259344311278,
+          "distance": 15.472617963011999
+        }
+      ],
+      "champion": {
+        "returnScore": 1142.7259344311278,
+        "distance": 15.472617963011999,
+        "meanSpeed": 1.9340772453764998,
+        "survivedSeconds": 8,
+        "iteration": 98
+      },
+      "replayDistance": 15.472617963011999,
+      "episodes": 2500,
+      "physicsSteps": 852706,
+      "seconds": 70.4683027
+    },
+    {
+      "robot": "quadruped3d",
+      "algorithm": "sep-cma-es",
+      "seed": 2,
+      "curve": [
+        {
+          "iteration": 1,
+          "bestReturn": 253.4417369738988,
+          "distance": 0.06490766659404056
+        },
+        {
+          "iteration": 25,
+          "bestReturn": 416.2318344639014,
+          "distance": 3.0671712683336234
+        },
+        {
+          "iteration": 50,
+          "bestReturn": 777.2991523711759,
+          "distance": 8.6225374273274
+        },
+        {
+          "iteration": 100,
+          "bestReturn": 969.4213120509124,
+          "distance": 11.869854074202852
+        }
+      ],
+      "champion": {
+        "returnScore": 969.4213120509124,
+        "distance": 11.869854074202852,
+        "meanSpeed": 1.4837317592753565,
+        "survivedSeconds": 8,
+        "iteration": 87
+      },
+      "replayDistance": 11.869854074202852,
+      "episodes": 2500,
+      "physicsSteps": 837164,
+      "seconds": 75.8940047
+    },
+    {
+      "robot": "quadruped3d",
+      "algorithm": "sep-cma-es",
+      "seed": 3,
+      "curve": [
+        {
+          "iteration": 1,
+          "bestReturn": 253.0771725802978,
+          "distance": 0.05868886368598286
+        },
+        {
+          "iteration": 25,
+          "bestReturn": 315.77897354562185,
+          "distance": 1.5558674136387378
+        },
+        {
+          "iteration": 50,
+          "bestReturn": 439.83650888164146,
+          "distance": 3.5319307541871385
+        },
+        {
+          "iteration": 100,
+          "bestReturn": 806.2795555307359,
+          "distance": 9.595309405412488
+        }
+      ],
+      "champion": {
+        "returnScore": 806.2795555307359,
+        "distance": 9.595309405412488,
+        "meanSpeed": 1.199413675676561,
+        "survivedSeconds": 8,
+        "iteration": 99
+      },
+      "replayDistance": 9.595309405412488,
+      "episodes": 2500,
+      "physicsSteps": 896231,
+      "seconds": 84.15017580000003
+    },
+    {
+      "robot": "quadruped3d",
+      "algorithm": "openai-es",
+      "seed": 1,
+      "curve": [
+        {
+          "iteration": 1,
+          "bestReturn": 269.2014329153513,
+          "distance": 0.35346165995517953
+        },
+        {
+          "iteration": 25,
+          "bestReturn": 315.10806103154835,
+          "distance": 1.1205221376423922
+        },
+        {
+          "iteration": 50,
+          "bestReturn": 337.41931709716187,
+          "distance": 1.651268125934641
+        },
+        {
+          "iteration": 100,
+          "bestReturn": 379.9976200588468,
+          "distance": 2.4837666463149084
+        }
+      ],
+      "champion": {
+        "returnScore": 379.9976200588468,
+        "distance": 2.4837666463149084,
+        "meanSpeed": 0.31047083078936355,
+        "survivedSeconds": 8,
+        "iteration": 66
+      },
+      "replayDistance": 2.4837666463149084,
+      "episodes": 2500,
+      "physicsSteps": 575612,
+      "seconds": 57.3430441
+    },
+    {
+      "robot": "quadruped3d",
+      "algorithm": "openai-es",
+      "seed": 2,
+      "curve": [
+        {
+          "iteration": 1,
+          "bestReturn": 258.78250150892836,
+          "distance": 0.4049806143560519
+        },
+        {
+          "iteration": 25,
+          "bestReturn": 302.0691665481223,
+          "distance": 0.9827986242331128
+        },
+        {
+          "iteration": 50,
+          "bestReturn": 377.6620587945148,
+          "distance": 2.3568450347929013
+        },
+        {
+          "iteration": 100,
+          "bestReturn": 455.0513404328361,
+          "distance": 3.573808119602794
+        }
+      ],
+      "champion": {
+        "returnScore": 455.0513404328361,
+        "distance": 3.573808119602794,
+        "meanSpeed": 0.44672601495034925,
+        "survivedSeconds": 8,
+        "iteration": 55
+      },
+      "replayDistance": 3.573808119602794,
+      "episodes": 2500,
+      "physicsSteps": 523311,
+      "seconds": 49.70005169999995
+    },
+    {
+      "robot": "quadruped3d",
+      "algorithm": "openai-es",
+      "seed": 3,
+      "curve": [
+        {
+          "iteration": 1,
+          "bestReturn": 253.0771725802978,
+          "distance": 0.05868886368598286
+        },
+        {
+          "iteration": 25,
+          "bestReturn": 331.10198108380746,
+          "distance": 1.6624700130372994
+        },
+        {
+          "iteration": 50,
+          "bestReturn": 373.9018742157453,
+          "distance": 2.540329849174287
+        },
+        {
+          "iteration": 100,
+          "bestReturn": 415.15608514733384,
+          "distance": 2.851526690467175
+        }
+      ],
+      "champion": {
+        "returnScore": 415.15608514733384,
+        "distance": 2.851526690467175,
+        "meanSpeed": 0.3564408363083969,
+        "survivedSeconds": 8,
+        "iteration": 93
+      },
+      "replayDistance": 2.851526690467175,
+      "episodes": 2500,
+      "physicsSteps": 593318,
+      "seconds": 58.38667989999999
+    },
+    {
+      "robot": "ant3d",
+      "algorithm": "ars",
+      "seed": 1,
+      "curve": [
+        {
+          "iteration": 1,
+          "bestReturn": 379.472280309911,
+          "distance": 3.0792963832321796
+        },
+        {
+          "iteration": 25,
+          "bestReturn": 497.3863964507332,
+          "distance": 6.569090211814644
+        },
+        {
+          "iteration": 50,
+          "bestReturn": 746.3393149976639,
+          "distance": 8.898397769885541
+        },
+        {
+          "iteration": 100,
+          "bestReturn": 878.0344742324731,
+          "distance": 11.266377529464743
+        }
+      ],
+      "champion": {
+        "returnScore": 878.0344742324731,
+        "distance": 11.266377529464743,
+        "meanSpeed": 1.4082971911830928,
+        "survivedSeconds": 8,
+        "iteration": 89
+      },
+      "replayDistance": 11.266377529464743,
+      "episodes": 2500,
+      "physicsSteps": 1156820,
+      "seconds": 101.5635098
+    },
+    {
+      "robot": "ant3d",
+      "algorithm": "ars",
+      "seed": 2,
+      "curve": [
+        {
+          "iteration": 1,
+          "bestReturn": 316.43615605702513,
+          "distance": 3.1086175029333925
+        },
+        {
+          "iteration": 25,
+          "bestReturn": 586.6288953573552,
+          "distance": 6.466429402533592
+        },
+        {
+          "iteration": 50,
+          "bestReturn": 735.523988990715,
+          "distance": 9.406322469973341
+        },
+        {
+          "iteration": 100,
+          "bestReturn": 1058.6179603431324,
+          "distance": 14.348531342686533
+        }
+      ],
+      "champion": {
+        "returnScore": 1058.6179603431324,
+        "distance": 14.348531342686533,
+        "meanSpeed": 1.7935664178358166,
+        "survivedSeconds": 8,
+        "iteration": 78
+      },
+      "replayDistance": 14.348531342686533,
+      "episodes": 2500,
+      "physicsSteps": 1100893,
+      "seconds": 93.88856079999998
+    },
+    {
+      "robot": "ant3d",
+      "algorithm": "ars",
+      "seed": 3,
+      "curve": [
+        {
+          "iteration": 1,
+          "bestReturn": 260.0325070607699,
+          "distance": 0.7958990236565499
+        },
+        {
+          "iteration": 25,
+          "bestReturn": 471.772960185355,
+          "distance": 4.265543856888987
+        },
+        {
+          "iteration": 50,
+          "bestReturn": 677.614354889663,
+          "distance": 7.697704635143826
+        },
+        {
+          "iteration": 100,
+          "bestReturn": 1210.574102313075,
+          "distance": 15.956683606069628
+        }
+      ],
+      "champion": {
+        "returnScore": 1210.574102313075,
+        "distance": 15.956683606069628,
+        "meanSpeed": 1.9945854507587035,
+        "survivedSeconds": 8,
+        "iteration": 99
+      },
+      "replayDistance": 15.956683606069628,
+      "episodes": 2500,
+      "physicsSteps": 1188186,
+      "seconds": 102.2515724999999
+    },
+    {
+      "robot": "ant3d",
+      "algorithm": "sep-cma-es",
+      "seed": 1,
+      "curve": [
+        {
+          "iteration": 1,
+          "bestReturn": 303.8592691198671,
+          "distance": 1.5167523023262899
+        },
+        {
+          "iteration": 25,
+          "bestReturn": 515.113001792321,
+          "distance": 5.051840588208922
+        },
+        {
+          "iteration": 50,
+          "bestReturn": 561.6280816929428,
+          "distance": 5.203392016182741
+        },
+        {
+          "iteration": 100,
+          "bestReturn": 836.5684775517595,
+          "distance": 9.719108251740762
+        }
+      ],
+      "champion": {
+        "returnScore": 836.5684775517595,
+        "distance": 9.719108251740762,
+        "meanSpeed": 1.2148885314675952,
+        "survivedSeconds": 8,
+        "iteration": 65
+      },
+      "replayDistance": 9.719108251740762,
+      "episodes": 2500,
+      "physicsSteps": 1154384,
+      "seconds": 97.05396710000001
+    },
+    {
+      "robot": "ant3d",
+      "algorithm": "sep-cma-es",
+      "seed": 2,
+      "curve": [
+        {
+          "iteration": 1,
+          "bestReturn": 285.57351491588474,
+          "distance": 1.738096911756468
+        },
+        {
+          "iteration": 25,
+          "bestReturn": 874.3849460070909,
+          "distance": 10.604668395458662
+        },
+        {
+          "iteration": 50,
+          "bestReturn": 993.2826166970186,
+          "distance": 13.499433323634204
+        },
+        {
+          "iteration": 100,
+          "bestReturn": 1473.7294525622153,
+          "distance": 21.257605625322167
+        }
+      ],
+      "champion": {
+        "returnScore": 1473.7294525622153,
+        "distance": 21.257605625322167,
+        "meanSpeed": 2.657200703165271,
+        "survivedSeconds": 8,
+        "iteration": 97
+      },
+      "replayDistance": 21.257605625322167,
+      "episodes": 2500,
+      "physicsSteps": 1236470,
+      "seconds": 104.63430590000003
+    },
+    {
+      "robot": "ant3d",
+      "algorithm": "sep-cma-es",
+      "seed": 3,
+      "curve": [
+        {
+          "iteration": 1,
+          "bestReturn": 252.98484424043653,
+          "distance": 0.5570656943194482
+        },
+        {
+          "iteration": 25,
+          "bestReturn": 582.980932087779,
+          "distance": 6.126734852964997
+        },
+        {
+          "iteration": 50,
+          "bestReturn": 812.945684252979,
+          "distance": 9.686028095312825
+        },
+        {
+          "iteration": 100,
+          "bestReturn": 1079.719896539388,
+          "distance": 14.142756494303672
+        }
+      ],
+      "champion": {
+        "returnScore": 1079.719896539388,
+        "distance": 14.142756494303672,
+        "meanSpeed": 1.767844561787959,
+        "survivedSeconds": 8,
+        "iteration": 75
+      },
+      "replayDistance": 14.142756494303672,
+      "episodes": 2500,
+      "physicsSteps": 1189037,
+      "seconds": 100.7518555999999
+    },
+    {
+      "robot": "ant3d",
+      "algorithm": "openai-es",
+      "seed": 1,
+      "curve": [
+        {
+          "iteration": 1,
+          "bestReturn": 249.67292003106465,
+          "distance": -0.003494883941309155
+        },
+        {
+          "iteration": 25,
+          "bestReturn": 419.9870270645628,
+          "distance": 2.869224998857199
+        },
+        {
+          "iteration": 50,
+          "bestReturn": 461.061326475209,
+          "distance": 5.010080881917756
+        },
+        {
+          "iteration": 100,
+          "bestReturn": 608.8657430176437,
+          "distance": 6.0856843104804055
+        }
+      ],
+      "champion": {
+        "returnScore": 608.8657430176437,
+        "distance": 6.0856843104804055,
+        "meanSpeed": 0.7607105388100507,
+        "survivedSeconds": 8,
+        "iteration": 59
+      },
+      "replayDistance": 6.0856843104804055,
+      "episodes": 2500,
+      "physicsSteps": 1249599,
+      "seconds": 116.96075890000002
+    },
+    {
+      "robot": "ant3d",
+      "algorithm": "openai-es",
+      "seed": 2,
+      "curve": [
+        {
+          "iteration": 1,
+          "bestReturn": 276.7311882749854,
+          "distance": 0.8492659789960515
+        },
+        {
+          "iteration": 25,
+          "bestReturn": 440.01940474816524,
+          "distance": 3.6973569964486326
+        },
+        {
+          "iteration": 50,
+          "bestReturn": 473.5447519665605,
+          "distance": 4.2149617798276156
+        },
+        {
+          "iteration": 100,
+          "bestReturn": 745.0468305515003,
+          "distance": 8.711538268262295
+        }
+      ],
+      "champion": {
+        "returnScore": 745.0468305515003,
+        "distance": 8.711538268262295,
+        "meanSpeed": 1.0889422835327869,
+        "survivedSeconds": 8,
+        "iteration": 79
+      },
+      "replayDistance": 8.711538268262295,
+      "episodes": 2500,
+      "physicsSteps": 1247612,
+      "seconds": 114.42247139999992
+    },
+    {
+      "robot": "ant3d",
+      "algorithm": "openai-es",
+      "seed": 3,
+      "curve": [
+        {
+          "iteration": 1,
+          "bestReturn": 307.4762914850423,
+          "distance": 1.046105006142736
+        },
+        {
+          "iteration": 25,
+          "bestReturn": 495.3860242684824,
+          "distance": 4.3820834630821
+        },
+        {
+          "iteration": 50,
+          "bestReturn": 529.1899481630637,
+          "distance": 4.887427580785061
+        },
+        {
+          "iteration": 100,
+          "bestReturn": 576.5700952023484,
+          "distance": 7.016606491585962
+        }
+      ],
+      "champion": {
+        "returnScore": 576.5700952023484,
+        "distance": 7.016606491585962,
+        "meanSpeed": 0.8770758114482452,
+        "survivedSeconds": 8,
+        "iteration": 73
+      },
+      "replayDistance": 7.016606491585962,
+      "episodes": 2500,
+      "physicsSteps": 1247184,
+      "seconds": 115.88733600000013
+    },
+    {
+      "robot": "humanoid3d",
+      "algorithm": "ars",
+      "seed": 1,
+      "curve": [
+        {
+          "iteration": 1,
+          "bestReturn": 248.65375445518808,
+          "distance": -0.010316560325390203
+        },
+        {
+          "iteration": 25,
+          "bestReturn": 248.65375445518808,
+          "distance": -0.010316560325390203
+        },
+        {
+          "iteration": 50,
+          "bestReturn": 248.65375445518808,
+          "distance": -0.010316560325390203
+        },
+        {
+          "iteration": 100,
+          "bestReturn": 248.65375445518808,
+          "distance": -0.010316560325390203
+        }
+      ],
+      "champion": {
+        "returnScore": 248.65375445518808,
+        "distance": -0.010316560325390203,
+        "meanSpeed": -0.0012895700406737754,
+        "survivedSeconds": 8,
+        "iteration": 1
+      },
+      "replayDistance": -0.010316560325390203,
+      "episodes": 2500,
+      "physicsSteps": 229173,
+      "seconds": 20.70256099999999
+    },
+    {
+      "robot": "humanoid3d",
+      "algorithm": "ars",
+      "seed": 2,
+      "curve": [
+        {
+          "iteration": 1,
+          "bestReturn": 247.87592336483925,
+          "distance": -0.02574768399970585
+        },
+        {
+          "iteration": 25,
+          "bestReturn": 247.87592336483925,
+          "distance": -0.02574768399970585
+        },
+        {
+          "iteration": 50,
+          "bestReturn": 273.21644318148,
+          "distance": 1.0986292352571239
+        },
+        {
+          "iteration": 100,
+          "bestReturn": 534.3621722044917,
+          "distance": 4.93314384402957
+        }
+      ],
+      "champion": {
+        "returnScore": 534.3621722044917,
+        "distance": 4.93314384402957,
+        "meanSpeed": 0.6241325713600164,
+        "survivedSeconds": 7.904,
+        "iteration": 95
+      },
+      "replayDistance": 4.93314384402957,
+      "episodes": 2500,
+      "physicsSteps": 378180,
+      "seconds": 34.97827090000012
+    },
+    {
+      "robot": "humanoid3d",
+      "algorithm": "ars",
+      "seed": 3,
+      "curve": [
+        {
+          "iteration": 1,
+          "bestReturn": 252.17300113008938,
+          "distance": 0.06485963909543323
+        },
+        {
+          "iteration": 25,
+          "bestReturn": 252.17300113008938,
+          "distance": 0.06485963909543323
+        },
+        {
+          "iteration": 50,
+          "bestReturn": 326.3156401745165,
+          "distance": 2.3163046387319333
+        },
+        {
+          "iteration": 100,
+          "bestReturn": 477.6190345812824,
+          "distance": 3.981855962354838
+        }
+      ],
+      "champion": {
+        "returnScore": 477.6190345812824,
+        "distance": 3.981855962354838,
+        "meanSpeed": 0.5017459629983415,
+        "survivedSeconds": 7.936,
+        "iteration": 82
+      },
+      "replayDistance": 3.981855962354838,
+      "episodes": 2500,
+      "physicsSteps": 423041,
+      "seconds": 38.60099269999983
+    },
+    {
+      "robot": "humanoid3d",
+      "algorithm": "sep-cma-es",
+      "seed": 1,
+      "curve": [
+        {
+          "iteration": 1,
+          "bestReturn": 248.65375445518808,
+          "distance": -0.010316560325390203
+        },
+        {
+          "iteration": 25,
+          "bestReturn": 249.7503731035948,
+          "distance": 0.047188833541257726
+        },
+        {
+          "iteration": 50,
+          "bestReturn": 356.02157762335855,
+          "distance": 2.1728954864532475
+        },
+        {
+          "iteration": 100,
+          "bestReturn": 384.05983453271483,
+          "distance": 2.374166135382593
+        }
+      ],
+      "champion": {
+        "returnScore": 384.05983453271483,
+        "distance": 2.374166135382593,
+        "meanSpeed": 0.2967707669228241,
+        "survivedSeconds": 8,
+        "iteration": 85
+      },
+      "replayDistance": 2.374166135382593,
+      "episodes": 2500,
+      "physicsSteps": 631264,
+      "seconds": 61.15402350000013
+    },
+    {
+      "robot": "humanoid3d",
+      "algorithm": "sep-cma-es",
+      "seed": 2,
+      "curve": [
+        {
+          "iteration": 1,
+          "bestReturn": 239.46848448592573,
+          "distance": 0.11150105266580486
+        },
+        {
+          "iteration": 25,
+          "bestReturn": 247.60629731106246,
+          "distance": 0.10556009434275984
+        },
+        {
+          "iteration": 50,
+          "bestReturn": 247.60629731106246,
+          "distance": 0.10556009434275984
+        },
+        {
+          "iteration": 100,
+          "bestReturn": 398.2771736674564,
+          "distance": 2.799012680356422
+        }
+      ],
+      "champion": {
+        "returnScore": 398.2771736674564,
+        "distance": 2.799012680356422,
+        "meanSpeed": 0.34987658504455277,
+        "survivedSeconds": 8,
+        "iteration": 98
+      },
+      "replayDistance": 2.799012680356422,
+      "episodes": 2500,
+      "physicsSteps": 364435,
+      "seconds": 33.92334740000008
+    },
+    {
+      "robot": "humanoid3d",
+      "algorithm": "sep-cma-es",
+      "seed": 3,
+      "curve": [
+        {
+          "iteration": 1,
+          "bestReturn": 248.6629348475182,
+          "distance": -0.014037201539220065
+        },
+        {
+          "iteration": 25,
+          "bestReturn": 248.6629348475182,
+          "distance": -0.014037201539220065
+        },
+        {
+          "iteration": 50,
+          "bestReturn": 248.6629348475182,
+          "distance": -0.014037201539220065
+        },
+        {
+          "iteration": 100,
+          "bestReturn": 302.6145722663,
+          "distance": 1.2382536787787208
+        }
+      ],
+      "champion": {
+        "returnScore": 302.6145722663,
+        "distance": 1.2382536787787208,
+        "meanSpeed": 0.15602994944288318,
+        "survivedSeconds": 7.936,
+        "iteration": 97
+      },
+      "replayDistance": 1.2382536787787208,
+      "episodes": 2500,
+      "physicsSteps": 262946,
+      "seconds": 24.316414099999935
+    },
+    {
+      "robot": "humanoid3d",
+      "algorithm": "openai-es",
+      "seed": 1,
+      "curve": [
+        {
+          "iteration": 1,
+          "bestReturn": 253.13439719464748,
+          "distance": 0.08176115269446614
+        },
+        {
+          "iteration": 25,
+          "bestReturn": 294.60324354315856,
+          "distance": 0.9857507098973088
+        },
+        {
+          "iteration": 50,
+          "bestReturn": 294.60324354315856,
+          "distance": 0.9857507098973088
+        },
+        {
+          "iteration": 100,
+          "bestReturn": 302.5440661687123,
+          "distance": 1.0514976598825998
+        }
+      ],
+      "champion": {
+        "returnScore": 302.5440661687123,
+        "distance": 1.0514976598825998,
+        "meanSpeed": 0.13143720748532497,
+        "survivedSeconds": 8,
+        "iteration": 77
+      },
+      "replayDistance": 1.0514976598825998,
+      "episodes": 2500,
+      "physicsSteps": 266960,
+      "seconds": 25.582272099999944
+    },
+    {
+      "robot": "humanoid3d",
+      "algorithm": "openai-es",
+      "seed": 2,
+      "curve": [
+        {
+          "iteration": 1,
+          "bestReturn": 116.04311368136703,
+          "distance": 0.9968708427485177
+        },
+        {
+          "iteration": 25,
+          "bestReturn": 275.5449603208707,
+          "distance": 0.5970605887950351
+        },
+        {
+          "iteration": 50,
+          "bestReturn": 275.5449603208707,
+          "distance": 0.5970605887950351
+        },
+        {
+          "iteration": 100,
+          "bestReturn": 275.5449603208707,
+          "distance": 0.5970605887950351
+        }
+      ],
+      "champion": {
+        "returnScore": 275.5449603208707,
+        "distance": 0.5970605887950351,
+        "meanSpeed": 0.07463257359937939,
+        "survivedSeconds": 8,
+        "iteration": 25
+      },
+      "replayDistance": 0.5970605887950351,
+      "episodes": 2500,
+      "physicsSteps": 270246,
+      "seconds": 26.024702800000085
+    },
+    {
+      "robot": "humanoid3d",
+      "algorithm": "openai-es",
+      "seed": 3,
+      "curve": [
+        {
+          "iteration": 1,
+          "bestReturn": 248.6629348475182,
+          "distance": -0.014037201539220065
+        },
+        {
+          "iteration": 25,
+          "bestReturn": 252.48991570152322,
+          "distance": 0.14604100094995126
+        },
+        {
+          "iteration": 50,
+          "bestReturn": 273.47375516012136,
+          "distance": 0.449892896619335
+        },
+        {
+          "iteration": 100,
+          "bestReturn": 273.47375516012136,
+          "distance": 0.449892896619335
+        }
+      ],
+      "champion": {
+        "returnScore": 273.47375516012136,
+        "distance": 0.449892896619335,
+        "meanSpeed": 0.05623661207741688,
+        "survivedSeconds": 8,
+        "iteration": 47
+      },
+      "replayDistance": 0.449892896619335,
+      "episodes": 2500,
+      "physicsSteps": 265760,
+      "seconds": 25.614052100000205
+    }
+  ]
+}
