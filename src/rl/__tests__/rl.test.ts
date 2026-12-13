@@ -203,8 +203,6 @@ describe('trainers improve a coupled non-linear control benchmark', () => {
       const { trainer, first, last } = trainFor(algorithm, iters);
       const initial = first.meanReturn;
       const finalBest = trainer.getChampion().returnScore;
-      // eslint-disable-next-line no-console
-      console.log(`[bench] ${algorithm}: iter1 mean=${first.meanReturn.toFixed(3)} best=${first.bestReturn.toFixed(3)} | iter${iters} mean=${last.meanReturn.toFixed(3)} champion=${finalBest.toFixed(3)}`);
       expect(trainer.getIteration()).toBe(iters);
       expect(trainer.getHistory()).toHaveLength(iters);
       expect(finalBest).toBeGreaterThan(first.bestReturn);

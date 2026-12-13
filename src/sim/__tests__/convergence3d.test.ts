@@ -188,9 +188,6 @@ describe('baked TRAINED_PRESETS_3D champions (real MuJoCo re-evaluation, 8 s)', 
     expect(champ.survivedSeconds).toBeGreaterThanOrEqual(bench.survived);
     expect(champ.distance - base.distance).toBeGreaterThanOrEqual(bench.margin);
     expect(champ.returnScore).toBeGreaterThan(base.returnScore);
-    console.log(
-      `[bench] ${robot}: baseline ${base.distance.toFixed(2)} m / ${base.survivedSeconds.toFixed(2)} s / R=${base.returnScore.toFixed(1)} -> champion ${champ.distance.toFixed(2)} m / ${champ.meanSpeed.toFixed(2)} m/s / ${champ.survivedSeconds.toFixed(2)} s / R=${champ.returnScore.toFixed(1)}`,
-    );
   });
 
   it('the full render path agrees with the headless benchmark for every champion', () => {

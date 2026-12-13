@@ -194,8 +194,9 @@ export function ThreeSceneCanvas({
 
   // Arena side-lane robots (ARS + OpenAI-ES), tinted and offset to their lanes.
   useEffect(() => {
-    engineRef.current?.setArenaLanes(arenaActive, geomSpecs, live.current.robot);
-    return () => engineRef.current?.setArenaLanes(false, geomSpecs, live.current.robot);
+    const robotId = live.current.robot;
+    engineRef.current?.setArenaLanes(arenaActive, geomSpecs, robotId);
+    return () => engineRef.current?.setArenaLanes(false, geomSpecs, robotId);
   }, [arenaActive, geomSpecs, live]);
 
   return (

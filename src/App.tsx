@@ -173,17 +173,19 @@ export function App() {
     return { label: `Trained Champion · ${champion.distance.toFixed(2)} m`, tone: 'champion' };
   }, [storyActive, arenaActive, useBaseline, milestoneView, isTraining, iteration, champion.distance]);
 
-  // The champion dependency re-reads the active genome's layer sizes after every adoption.
-  const activeLayerSizes = useMemo(() => {
-    const active = activeGenomeRef.current;
-    return active?.layerSizes?.length === 4 ? active.layerSizes : getPolicyLayerSizes(config.robot, config.hiddenLayers);
-  }, [activeGenomeRef, config.robot, config.hiddenLayers, champion]);
-
-  const activeGenomeId = useBaseline
-    ? TRAINED_PRESETS_3D[config.robot].baseline.id
+  // The genome whose identity the telemetry highlights and whose layer widths the policy HUD draws.
+  const displayedGenome = useBaseline
+    ? TRAINED_PRESETS_3D[config.robot].baseline
     : milestoneView
-      ? milestoneView.genome.id
-      : champion.id;
+      ? milestoneView.genome
+      : champion;
+  const activeLayerSizes = useMemo(
+    () =>
+      displayedGenome.layerSizes.length === 4
+        ? displayedGenome.layerSizes
+        : getPolicyLayerSizes(config.robot, config.hiddenLayers),
+    [displayedGenome, config.robot, config.hiddenLayers],
+  );
 
   return (
     <div className="min-h-screen w-full max-w-full overflow-x-hidden bg-[#060913] text-slate-100">
@@ -270,7 +272,7 @@ export function App() {
               history={trainer.history}
               milestones={trainer.milestones}
               champion={champion}
-              activeGenomeId={activeGenomeId}
+              activeGenomeId={displayedGenome.id}
               onSelectMilestone={handleSelectMilestone}
             />
           </div>
