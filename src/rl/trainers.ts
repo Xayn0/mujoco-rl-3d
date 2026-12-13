@@ -6,8 +6,12 @@ import {
   type RL3DConfig,
   type TrainedPreset3D,
 } from '../types/rl3d';
+import { arsStep } from './algorithms/ars';
+import { mean } from './algorithms/common';
+import { openAiEsStep, type AdamState } from './algorithms/openaiEs';
+import { meanEffectiveSigma, sepCmaStep, type CmaState } from './algorithms/sepCmaEs';
 import { computeParamCount, createInitialWeights, getPolicyLayerSizes, RunningObsStats } from './policy';
-import { createRng, type Rng } from './prng';
+import { createRng } from './prng';
 import { sanitizeRL3DConfigPatch } from './serialization';
 
 export interface RL3DEvalResult {
@@ -55,31 +59,7 @@ const MIN_STATS_SAMPLES = 8;
 const FAILED_ROLLOUT_RETURN = -1e6;
 const GHOST_NOISE = 0.02;
 
-const SIGMA_MIN = 0.01;
-const SIGMA_MAX = 0.8;
-
-/** Adam step size is learningRate * this factor (rank-normalized gradients give ~unit-scale Adam steps). */
-const ADAM_LR_SCALE = 0.1;
-const ADAM_BETA1 = 0.9;
-const ADAM_BETA2 = 0.999;
-const ADAM_EPS = 1e-8;
-const ES_L2 = 0.005;
-
 const ALGO_SALT: Record<RL3DConfig['algorithm'], number> = { ars: 101, 'sep-cma-es': 202, 'openai-es': 303 };
-
-interface CmaState {
-  sigmaG: number;
-  c: Float64Array;
-  ps: Float64Array;
-  pc: Float64Array;
-  t: number;
-}
-
-interface AdamState {
-  m: Float64Array;
-  v: Float64Array;
-  t: number;
-}
 
 function cloneGenome(g: PolicyGenome3D): PolicyGenome3D {
   return {
@@ -93,38 +73,6 @@ function cloneGenome(g: PolicyGenome3D): PolicyGenome3D {
 
 function safeReturn(v: number): number {
   return Number.isFinite(v) ? v : FAILED_ROLLOUT_RETURN;
-}
-
-function mean(values: number[]): number {
-  if (values.length === 0) return 0;
-  let s = 0;
-  for (const v of values) s += v;
-  return s / values.length;
-}
-
-function stdDev(values: number[]): number {
-  if (values.length === 0) return 0;
-  const m = mean(values);
-  let s = 0;
-  for (const v of values) s += (v - m) * (v - m);
-  return Math.sqrt(s / values.length);
-}
-
-/** Centered ranks in [-0.5, 0.5] with averaged ranks for ties. */
-function centeredRanks(values: number[]): number[] {
-  const n = values.length;
-  if (n <= 1) return values.map(() => 0);
-  const order = values.map((_, i) => i).sort((a, b) => values[a] - values[b]);
-  const ranks = new Array<number>(n).fill(0);
-  let i = 0;
-  while (i < n) {
-    let j = i;
-    while (j + 1 < n && values[order[j + 1]] === values[order[i]]) j++;
-    const avg = (i + j) / 2;
-    for (let k = i; k <= j; k++) ranks[order[k]] = avg / (n - 1) - 0.5;
-    i = j + 1;
-  }
-  return ranks;
 }
 
 function isMilestone(iteration: number): boolean {
@@ -303,14 +251,20 @@ export class RL3DTrainer {
     const center = evaluate(this.theta, 'c');
     let evaluated: PolicyGenome3D[];
     switch (this.config.algorithm) {
-      case 'sep-cma-es':
-        evaluated = this.stepSepCma(rng, evaluate);
+      case 'sep-cma-es': {
+        const res = sepCmaStep(this.theta, this.config, rng, evaluate, this.cma);
+        this.cma = res.state;
+        evaluated = res.genomes;
         break;
-      case 'openai-es':
-        evaluated = this.stepOpenAiEs(rng, evaluate);
+      }
+      case 'openai-es': {
+        const res = openAiEsStep(this.theta, this.config, rng, evaluate, this.adam);
+        this.adam = res.adam;
+        evaluated = res.genomes;
         break;
+      }
       default:
-        evaluated = this.stepArs(rng, evaluate);
+        evaluated = arsStep(this.theta, this.config, rng, evaluate);
         break;
     }
 
@@ -345,218 +299,11 @@ export class RL3DTrainer {
     return stat;
   }
 
-  // ---------------------------------------------------------------- algorithms
-
-  /** Augmented Random Search V2-t (Mania et al. 2018). */
-  private stepArs(rng: Rng, evaluate: (w: number[], tag: string) => PolicyGenome3D): PolicyGenome3D[] {
-    const P = this.theta.length;
-    const sigma = this.config.sigma;
-    const N = Math.max(1, Math.floor(this.config.populationSize / 2));
-    const deltas: Float64Array[] = [];
-    const plus: PolicyGenome3D[] = [];
-    const minus: PolicyGenome3D[] = [];
-    for (let k = 0; k < N; k++) {
-      const d = new Float64Array(P);
-      for (let i = 0; i < P; i++) d[i] = rng.gaussian();
-      deltas.push(d);
-      const wp = new Array<number>(P);
-      const wm = new Array<number>(P);
-      for (let i = 0; i < P; i++) {
-        wp[i] = this.theta[i] + sigma * d[i];
-        wm[i] = this.theta[i] - sigma * d[i];
-      }
-      plus.push(evaluate(wp, `p${k}`));
-      minus.push(evaluate(wm, `m${k}`));
-    }
-
-    const order = deltas.map((_, k) => k).sort((a, b) => {
-      const sa = Math.max(plus[a].returnScore, minus[a].returnScore);
-      const sb = Math.max(plus[b].returnScore, minus[b].returnScore);
-      return sb - sa;
-    });
-    const b = Math.max(1, Math.min(N, Math.round(this.config.eliteFraction * N)));
-    const elite = order.slice(0, b);
-    const eliteRewards: number[] = [];
-    for (const k of elite) eliteRewards.push(plus[k].returnScore, minus[k].returnScore);
-    const sigmaR = Math.max(stdDev(eliteRewards), 1e-6);
-
-    const scale = this.config.learningRate / (b * sigmaR);
-    const update = new Float64Array(P);
-    for (const k of elite) {
-      const diff = plus[k].returnScore - minus[k].returnScore;
-      const d = deltas[k];
-      for (let i = 0; i < P; i++) update[i] += diff * d[i];
-    }
-    this.applyStep(update, scale);
-
-    return [...plus, ...minus];
-  }
-
-  /** Separable CMA-ES (Ros & Hansen 2008): diagonal covariance with CSA step-size control. */
-  private stepSepCma(rng: Rng, evaluate: (w: number[], tag: string) => PolicyGenome3D): PolicyGenome3D[] {
-    const n = this.theta.length;
-    const lambda = Math.max(4, this.config.populationSize);
-    const mu = Math.max(1, Math.floor(lambda / 2));
-    const rawW: number[] = [];
-    for (let i = 0; i < mu; i++) rawW.push(Math.log(mu + 0.5) - Math.log(i + 1));
-    const wSum = rawW.reduce((s, v) => s + v, 0);
-    const w = rawW.map((v) => v / wSum);
-    const muEff = 1 / w.reduce((s, v) => s + v * v, 0);
-
-    const cs = (muEff + 2) / (n + muEff + 5);
-    const ds = 1 + 2 * Math.max(0, Math.sqrt((muEff - 1) / (n + 1)) - 1) + cs;
-    const cc = (4 + muEff / n) / (n + 4 + (2 * muEff) / n);
-    const sepScale = (n + 2) / 3;
-    const c1Full = 2 / ((n + 1.3) * (n + 1.3) + muEff);
-    const cmuFull = Math.min(1 - c1Full, (2 * (muEff - 2 + 1 / muEff)) / ((n + 2) * (n + 2) + muEff));
-    let c1 = c1Full * sepScale;
-    let cmu = cmuFull * sepScale;
-    if (c1 + cmu > 0.9) {
-      const f = 0.9 / (c1 + cmu);
-      c1 *= f;
-      cmu *= f;
-    }
-    const chiN = Math.sqrt(n) * (1 - 1 / (4 * n) + 1 / (21 * n * n));
-
-    if (!this.cma) {
-      this.cma = {
-        sigmaG: Math.min(SIGMA_MAX, Math.max(SIGMA_MIN, this.config.sigma)),
-        c: new Float64Array(n).fill(1),
-        ps: new Float64Array(n),
-        pc: new Float64Array(n),
-        t: 0,
-      };
-    }
-    const st = this.cma;
-
-    const zs: Float64Array[] = [];
-    const ys: Float64Array[] = [];
-    const genomes: PolicyGenome3D[] = [];
-    for (let k = 0; k < lambda; k++) {
-      const z = new Float64Array(n);
-      const y = new Float64Array(n);
-      const x = new Array<number>(n);
-      for (let i = 0; i < n; i++) {
-        z[i] = rng.gaussian();
-        y[i] = Math.sqrt(st.c[i]) * z[i];
-        x[i] = this.theta[i] + st.sigmaG * y[i];
-      }
-      zs.push(z);
-      ys.push(y);
-      genomes.push(evaluate(x, `s${k}`));
-    }
-
-    const order = genomes.map((_, k) => k).sort((a, b) => genomes[b].returnScore - genomes[a].returnScore);
-    const yw = new Float64Array(n);
-    const zw = new Float64Array(n);
-    const y2w = new Float64Array(n);
-    for (let r = 0; r < mu; r++) {
-      const k = order[r];
-      for (let i = 0; i < n; i++) {
-        yw[i] += w[r] * ys[k][i];
-        zw[i] += w[r] * zs[k][i];
-        y2w[i] += w[r] * ys[k][i] * ys[k][i];
-      }
-    }
-
-    st.t += 1;
-    let psNorm2 = 0;
-    const psGain = Math.sqrt(cs * (2 - cs) * muEff);
-    for (let i = 0; i < n; i++) {
-      st.ps[i] = (1 - cs) * st.ps[i] + psGain * zw[i];
-      psNorm2 += st.ps[i] * st.ps[i];
-    }
-    const psNorm = Math.sqrt(psNorm2);
-    const hsig = psNorm / Math.sqrt(1 - Math.pow(1 - cs, 2 * st.t)) / chiN < 1.4 + 2 / (n + 1) ? 1 : 0;
-    const pcGain = hsig * Math.sqrt(cc * (2 - cc) * muEff);
-
-    for (let i = 0; i < n; i++) {
-      const next = this.theta[i] + st.sigmaG * yw[i];
-      if (Number.isFinite(next)) this.theta[i] = next;
-      st.pc[i] = (1 - cc) * st.pc[i] + pcGain * yw[i];
-      st.c[i] =
-        (1 - c1 - cmu) * st.c[i] +
-        c1 * (st.pc[i] * st.pc[i] + (1 - hsig) * cc * (2 - cc) * st.c[i]) +
-        cmu * y2w[i];
-    }
-    st.sigmaG *= Math.exp((cs / ds) * (psNorm / chiN - 1));
-
-    // Keep every effective per-coordinate std sigmaG * sqrt(C_i) inside [SIGMA_MIN, SIGMA_MAX].
-    st.sigmaG = Math.min(SIGMA_MAX, Math.max(SIGMA_MIN, Number.isFinite(st.sigmaG) ? st.sigmaG : this.config.sigma));
-    const cLo = (SIGMA_MIN / st.sigmaG) ** 2;
-    const cHi = (SIGMA_MAX / st.sigmaG) ** 2;
-    for (let i = 0; i < n; i++) {
-      const ci = Number.isFinite(st.c[i]) ? st.c[i] : 1;
-      st.c[i] = Math.min(cHi, Math.max(cLo, ci));
-    }
-
-    return genomes;
-  }
-
-  /** OpenAI-ES (Salimans et al. 2017): antithetic sampling, centered ranks, Adam. */
-  private stepOpenAiEs(rng: Rng, evaluate: (w: number[], tag: string) => PolicyGenome3D): PolicyGenome3D[] {
-    const P = this.theta.length;
-    const sigma = this.config.sigma;
-    const N = Math.max(1, Math.floor(this.config.populationSize / 2));
-    const eps: Float64Array[] = [];
-    const plus: PolicyGenome3D[] = [];
-    const minus: PolicyGenome3D[] = [];
-    for (let k = 0; k < N; k++) {
-      const e = new Float64Array(P);
-      for (let i = 0; i < P; i++) e[i] = rng.gaussian();
-      eps.push(e);
-      const wp = new Array<number>(P);
-      const wm = new Array<number>(P);
-      for (let i = 0; i < P; i++) {
-        wp[i] = this.theta[i] + sigma * e[i];
-        wm[i] = this.theta[i] - sigma * e[i];
-      }
-      plus.push(evaluate(wp, `p${k}`));
-      minus.push(evaluate(wm, `m${k}`));
-    }
-
-    const ranks = centeredRanks([...plus, ...minus].map((g) => g.returnScore));
-    const grad = new Float64Array(P);
-    for (let k = 0; k < N; k++) {
-      const diff = ranks[k] - ranks[N + k];
-      const e = eps[k];
-      for (let i = 0; i < P; i++) grad[i] += diff * e[i];
-    }
-    const norm = 1 / (2 * N * sigma);
-    for (let i = 0; i < P; i++) grad[i] = grad[i] * norm - ES_L2 * this.theta[i];
-
-    if (!this.adam || this.adam.m.length !== P) {
-      this.adam = { m: new Float64Array(P), v: new Float64Array(P), t: 0 };
-    }
-    const a = this.adam;
-    a.t += 1;
-    const lr = this.config.learningRate * ADAM_LR_SCALE;
-    const bc1 = 1 - Math.pow(ADAM_BETA1, a.t);
-    const bc2 = 1 - Math.pow(ADAM_BETA2, a.t);
-    for (let i = 0; i < P; i++) {
-      a.m[i] = ADAM_BETA1 * a.m[i] + (1 - ADAM_BETA1) * grad[i];
-      a.v[i] = ADAM_BETA2 * a.v[i] + (1 - ADAM_BETA2) * grad[i] * grad[i];
-      const step = (lr * (a.m[i] / bc1)) / (Math.sqrt(a.v[i] / bc2) + ADAM_EPS);
-      if (Number.isFinite(step)) this.theta[i] += step;
-    }
-
-    return [...plus, ...minus];
-  }
-
   // ---------------------------------------------------------------- helpers
-
-  private applyStep(update: Float64Array, scale: number): void {
-    for (let i = 0; i < this.theta.length; i++) {
-      const next = this.theta[i] + scale * update[i];
-      if (Number.isFinite(next)) this.theta[i] = next;
-    }
-  }
 
   private currentSigma(): number {
     if (this.config.algorithm === 'sep-cma-es' && this.cma) {
-      let s = 0;
-      for (let i = 0; i < this.cma.c.length; i++) s += this.cma.sigmaG * Math.sqrt(this.cma.c[i]);
-      this.lastSigma = s / this.cma.c.length;
+      this.lastSigma = meanEffectiveSigma(this.cma);
     } else {
       this.lastSigma = this.config.sigma;
     }

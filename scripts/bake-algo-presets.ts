@@ -1,9 +1,9 @@
 /**
- * Bakes REAL MuJoCo 4.1.0 champions for the 3-Algorithm Arena into src/rl/algoPresets.ts.
+ * Bakes REAL MuJoCo 4.1.0 champions for the 3-Algorithm Arena into src/rl/data/arena-presets.json.
  *
  *   npx vite-node scripts/bake-algo-presets.ts -- --robots=quadruped3d --algos=ars --no-write
  *   npx vite-node scripts/bake-algo-presets.ts -- --robots=ant3d --algos=openai-es --seeds=7,11 --iters=200 --no-write
- *   npx vite-node scripts/bake-algo-presets.ts -- --assemble          (write algoPresets.ts from cache)
+ *   npx vite-node scripts/bake-algo-presets.ts -- --assemble          (write the JSON from cache)
  *
  * Sep-CMA-ES is never retrained: the arena reuses TRAINED_PRESETS_3D[robot].champion. ARS and OpenAI ES
  * are trained with the real RL3DTrainer + MujocoRobotEnv on flat terrain (8 s episodes, g = 9.81); every
@@ -14,7 +14,16 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createRng } from '../src/rl/prng';
+import {
+  ARENA_PRESETS_FORMAT,
+  BAKED_ARENA_ALGORITHMS,
+  PRESET_ROBOTS,
+  encodeGenome,
+  formatPresetJson,
+  type ArenaPresetRecord,
+  type ArenaPresetsFile,
+  type BakedArenaAlgorithm,
+} from '../src/rl/presetFormat';
 import { RL3DTrainer } from '../src/rl/trainers';
 import { evaluateGenomeHeadless } from '../src/sim/evaluator';
 import { CONTROL_DT, MujocoRobotEnv } from '../src/sim/mujocoEnv';
@@ -25,34 +34,26 @@ import {
   type RL3DConfig,
   type RobotId3D,
 } from '../src/types/rl3d';
+import { cliFlag as flag, distinctChampions, finalizeGenome, robustScore } from './lib/bakeUtils';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const CACHE_DIR = join(ROOT, 'node_modules', '.cache', 'mujoco-rl3d-algo-presets');
-const OUT_PATH = join(ROOT, 'src', 'rl', 'algoPresets.ts');
-const ROBOTS: RobotId3D[] = ['ant3d', 'quadruped3d', 'humanoid3d'];
-const BAKED_ALGOS: Algorithm3DId[] = ['ars', 'openai-es'];
+const OUT_PATH = join(ROOT, 'src', 'rl', 'data', 'arena-presets.json');
+const ROBOTS = PRESET_ROBOTS;
+const BAKED_ALGOS = BAKED_ARENA_ALGORITHMS;
 
-/** Minimum baked distances; mirrored in src/rl/__tests__/algoPresets.test.ts. */
+/** Minimum baked distances; mirrored in src/sim/__tests__/algoArena.test.ts. */
 const TARGETS: Record<RobotId3D, Partial<Record<Algorithm3DId, number>>> = {
   quadruped3d: { ars: 8, 'openai-es': 3 },
   ant3d: { ars: 8, 'openai-es': 3 },
   humanoid3d: { ars: 3, 'openai-es': 1.5 },
 };
 const MIN_SURVIVED: Record<RobotId3D, number> = { ant3d: 7.9, quadruped3d: 7.9, humanoid3d: 7.5 };
-const JITTER_TRIALS = 3;
-const JITTER_STD = 1e-4;
 
 // ------------------------------------------------------------------ CLI
 
-const argv = process.argv.slice(2);
-const flag = (name: string): string | undefined => {
-  const hit = argv.find((a) => a === `--${name}` || a.startsWith(`--${name}=`));
-  if (!hit) return undefined;
-  const eq = hit.indexOf('=');
-  return eq < 0 ? 'true' : hit.slice(eq + 1);
-};
 const robots = (flag('robots')?.split(',') ?? ROBOTS) as RobotId3D[];
-const algos = (flag('algos')?.split(',') ?? BAKED_ALGOS) as Algorithm3DId[];
+const algos = (flag('algos')?.split(',') ?? BAKED_ALGOS) as BakedArenaAlgorithm[];
 const iters = Number(flag('iters') ?? 150);
 const seeds = (flag('seeds')?.split(',') ?? [String(DEFAULT_RL3D_CONFIG.seed)]).map(Number);
 const sigmaOverride = flag('sigma') !== undefined ? Number(flag('sigma')) : undefined;
@@ -61,46 +62,6 @@ const assembleOnly = flag('assemble') === 'true';
 const write = flag('no-write') !== 'true';
 
 // ------------------------------------------------------------------ helpers
-
-const r4 = (v: number): number => {
-  const r = Math.round(v * 1e4) / 1e4;
-  return Object.is(r, -0) ? 0 : r;
-};
-
-function roundGenome(g: PolicyGenome3D): PolicyGenome3D {
-  return {
-    ...g,
-    weights: g.weights.map(r4),
-    layerSizes: g.layerSizes.slice(),
-    obsMean: g.obsMean?.map(r4),
-    obsStd: g.obsStd?.map(r4),
-  };
-}
-
-function finalizeGenome(env: MujocoRobotEnv, g: PolicyGenome3D, config: RL3DConfig): PolicyGenome3D {
-  const rg = roundGenome(g);
-  const res = evaluateGenomeHeadless(env, rg, config);
-  return {
-    ...rg,
-    returnScore: r4(res.returnScore),
-    distance: r4(res.distance),
-    meanSpeed: r4(res.meanSpeed),
-    survivedSeconds: r4(res.survivedSeconds),
-  };
-}
-
-function robustScore(env: MujocoRobotEnv, g: PolicyGenome3D, config: RL3DConfig, minSurvived: number): number {
-  const rg = roundGenome(g);
-  let worst = Infinity;
-  const rng = createRng(0x5eed).fork(g.iteration);
-  for (let t = 0; t <= JITTER_TRIALS; t++) {
-    const trial = t === 0 ? rg : { ...rg, weights: rg.weights.map((w) => w + JITTER_STD * rng.gaussian()) };
-    const res = evaluateGenomeHeadless(env, trial, config);
-    if (res.survivedSeconds < minSurvived) return -Infinity;
-    worst = Math.min(worst, res.distance);
-  }
-  return worst;
-}
 
 interface CachedAlgo {
   robot: RobotId3D;
@@ -149,14 +110,7 @@ async function trainOne(robot: RobotId3D, algorithm: Algorithm3DId, seed: number
     }
     const trainSeconds = (performance.now() - t0) / 1000;
     const history = trainer.getHistory();
-    const seen = new Set<PolicyGenome3D>();
-    const candidates: PolicyGenome3D[] = [];
-    for (const h of history.slice(Math.floor(history.length / 3))) {
-      if (!seen.has(h.champion)) {
-        seen.add(h.champion);
-        candidates.push(h.champion);
-      }
-    }
+    const candidates = distinctChampions(history, Math.floor(history.length / 3));
     let pick: PolicyGenome3D | null = null;
     let pickScore = -Infinity;
     const minSurv = Math.max(MIN_SURVIVED[robot], 8 - CONTROL_DT / 2);
@@ -192,57 +146,24 @@ async function trainOne(robot: RobotId3D, algorithm: Algorithm3DId, seed: number
   }
 }
 
-// ------------------------------------------------------------------ code generation
-
-const num = (v: number): string => String(r4(v));
-const arr = (vs: number[]): string => `[${vs.map(num).join(',')}]`;
-
-function genomeLiteral(g: PolicyGenome3D): string {
-  return `{
-  id: ${JSON.stringify(g.id)},
-  weights: ${arr(g.weights)},
-  layerSizes: ${JSON.stringify(g.layerSizes)},
-  obsMean: ${arr(g.obsMean ?? [])},
-  obsStd: ${arr(g.obsStd ?? [])},
-  iteration: ${g.iteration},
-  returnScore: ${num(g.returnScore)},
-  distance: ${num(g.distance)},
-  meanSpeed: ${num(g.meanSpeed)},
-  survivedSeconds: ${num(g.survivedSeconds)},
-}`;
-}
+// ------------------------------------------------------------------ JSON output
 
 function writeAlgoPresets(results: Record<string, CachedAlgo>): void {
-  const blocks: string[] = [];
-  for (const robot of ROBOTS) {
-    for (const algorithm of BAKED_ALGOS) {
+  const lanes = (robot: RobotId3D): Record<BakedArenaAlgorithm, ArenaPresetRecord> => {
+    const rec = (algorithm: BakedArenaAlgorithm): ArenaPresetRecord => {
       const c = results[`${robot}-${algorithm}`];
-      const name = `${robot.toUpperCase()}_${algorithm.replace('-', '_').toUpperCase()}`;
-      blocks.push(
-        `// ${robot} / ${algorithm}: seed ${c.seed}, sigma ${c.sigma}, lr ${c.learningRate}, ${c.iterations} iterations.\nconst ${name}: PolicyGenome3D = ${genomeLiteral(c.champion)};`,
-      );
-    }
-  }
-  const src = `/* eslint-disable */
-// AUTO-GENERATED by scripts/bake-algo-presets.ts - do not edit by hand.
-// Real MuJoCo 4.1.0 champions for the 3-Algorithm Arena, trained headlessly on flat terrain
-// (8 s episodes, g = 9.81). Sep-CMA-ES reuses TRAINED_PRESETS_3D[robot].champion; ARS V2-t and
-// OpenAI ES were trained by RL3DTrainer and re-measured from these exact 4-decimal weights.
-import type { Algorithm3DId, PolicyGenome3D, RobotId3D } from '../types/rl3d';
-import { TRAINED_PRESETS_3D } from './presets';
-
-${blocks.join('\n\n')}
-
-export const ALGO_PRESETS_3D: Record<RobotId3D, Record<Algorithm3DId, PolicyGenome3D>> = {
-${ROBOTS.map(
-  (r) => `  ${r}: {
-    ars: ${r.toUpperCase()}_ARS,
-    'sep-cma-es': TRAINED_PRESETS_3D.${r}.champion,
-    'openai-es': ${r.toUpperCase()}_OPENAI_ES,
-  },`,
-).join('\n')}
-};
-`;
+      return { seed: c.seed, sigma: c.sigma, learningRate: c.learningRate, iterations: c.iterations, genome: encodeGenome(c.champion) };
+    };
+    return { ars: rec('ars'), 'openai-es': rec('openai-es') };
+  };
+  const file: ArenaPresetsFile = {
+    format: ARENA_PRESETS_FORMAT,
+    generator: 'scripts/bake-algo-presets.ts',
+    description:
+      'Real MuJoCo 4.1.0 champions for the 3-algorithm arena, trained headlessly on flat terrain (8 s episodes, g = 9.81) by RL3DTrainer and re-measured from these exact 4-decimal weights. The Sep-CMA-ES lane reuses the trained preset champion.',
+    presets: { ant3d: lanes('ant3d'), quadruped3d: lanes('quadruped3d'), humanoid3d: lanes('humanoid3d') },
+  };
+  const src = formatPresetJson(file);
   writeFileSync(OUT_PATH, src);
   console.log(`wrote ${OUT_PATH} (${(Buffer.byteLength(src) / 1024).toFixed(1)} KB)`);
 }

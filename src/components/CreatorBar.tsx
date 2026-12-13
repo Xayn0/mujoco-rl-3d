@@ -18,8 +18,8 @@ export interface CreatorBarProps {
 
 const ASPECT_OPTIONS: Array<{ id: CreatorAspect3D; label: string }> = [
   { id: 'studio', label: 'Studio' },
-  { id: 'reels-9-16', label: '9:16 Reels' },
-  { id: 'youtube-16-9', label: '16:9 YouTube' },
+  { id: 'reels-9-16', label: '9:16' },
+  { id: 'youtube-16-9', label: '16:9' },
   { id: 'square-1-1', label: '1:1 Square' },
 ];
 
@@ -202,7 +202,7 @@ export function CreatorBar({ robot, config, canvasRef, captureFramePng, onChange
     recorderRef.current = recorder;
     setIsRecording(true);
     recorder.start(250);
-    onStatusToast('Recording 60fps 3D showcase…');
+    onStatusToast('Recording 3D view…');
   };
 
   return (
@@ -210,7 +210,7 @@ export function CreatorBar({ robot, config, canvasRef, captureFramePng, onChange
       <div className="flex flex-wrap items-center justify-between gap-2.5">
         {/* Aspect Ratio Framing */}
         <div className="flex flex-wrap items-center gap-1.5">
-          <span className="mr-1 text-[10px] font-bold tracking-wider text-slate-400 uppercase">Creator Studio</span>
+          <span className="mr-1 text-[10px] font-bold tracking-wider text-slate-400 uppercase">View &amp; capture</span>
           {ASPECT_OPTIONS.map((opt) => {
             const active = config.aspect === opt.id;
             return (
@@ -232,7 +232,7 @@ export function CreatorBar({ robot, config, canvasRef, captureFramePng, onChange
           })}
         </div>
 
-        {/* PhD 3D Overlay Toggles */}
+        {/* Physics overlay toggles */}
         <div className="flex flex-wrap items-center gap-1.5">
           <button
             type="button"

@@ -2,14 +2,15 @@ import type { DoubleBuffer, MainModule, MjData, MjModel } from '@mujoco/mujoco';
 import {
   ROBOT_META_3D,
   type ContactForce3D,
-  type GeomRole3D,
-  type GeomShape3D,
   type GeomVisualSpec,
   type RL3DConfig,
   type RobotMeta3D,
   type SimFrame3D,
 } from '../types/rl3d';
 import { BALL_COUNT, BALL_MASS, buildRobotMjcfXml } from './mjcfModels';
+import { finiteOr, mat2quat } from './frameMath';
+import { buildGeomSpecs } from './geomSpecs';
+import { collectContacts, torsoTouchesGround } from './contacts';
 import { loadMujocoModule } from './mujocoLoader';
 
 /** MuJoCo physics timestep baked into every MJCF scene. */
@@ -22,7 +23,6 @@ export const CONTROL_DT = 0.016;
 const SPRING_TUG_MAX_FORCE = 180;
 const QVEL_OBS_SCALE = 0.1;
 const OBS_CLIP = 10;
-const MAX_CONTACTS = 48;
 
 interface FallLimits {
   minZ: number;
@@ -35,56 +35,7 @@ const FALL_LIMITS: Record<RobotMeta3D['id'], FallLimits> = {
   humanoid3d: { minZ: 0.62, minUpright: 0.55 },
 };
 
-const finiteOr = (v: number, fallback = 0): number => (Number.isFinite(v) ? v : fallback);
 const clampObs = (v: number): number => Math.max(-OBS_CLIP, Math.min(OBS_CLIP, finiteOr(v)));
-
-/** Row-major 3x3 rotation matrix at `o` -> unit quaternion [w, x, y, z] written into `out` at `oo`. */
-function mat2quat(m: ArrayLike<number>, o: number, out: Float32Array, oo: number): void {
-  const r00 = m[o], r01 = m[o + 1], r02 = m[o + 2];
-  const r10 = m[o + 3], r11 = m[o + 4], r12 = m[o + 5];
-  const r20 = m[o + 6], r21 = m[o + 7], r22 = m[o + 8];
-  const tr = r00 + r11 + r22;
-  let w: number, x: number, y: number, z: number;
-  if (tr > 0) {
-    const s = Math.sqrt(tr + 1) * 2;
-    w = 0.25 * s;
-    x = (r21 - r12) / s;
-    y = (r02 - r20) / s;
-    z = (r10 - r01) / s;
-  } else if (r00 > r11 && r00 > r22) {
-    const s = Math.sqrt(1 + r00 - r11 - r22) * 2;
-    w = (r21 - r12) / s;
-    x = 0.25 * s;
-    y = (r01 + r10) / s;
-    z = (r02 + r20) / s;
-  } else if (r11 > r22) {
-    const s = Math.sqrt(1 + r11 - r00 - r22) * 2;
-    w = (r02 - r20) / s;
-    x = (r01 + r10) / s;
-    y = 0.25 * s;
-    z = (r12 + r21) / s;
-  } else {
-    const s = Math.sqrt(1 + r22 - r00 - r11) * 2;
-    w = (r10 - r01) / s;
-    x = (r02 + r20) / s;
-    y = (r12 + r21) / s;
-    z = 0.25 * s;
-  }
-  const n = Math.hypot(w, x, y, z);
-  if (!(n > 1e-9) || !Number.isFinite(n)) {
-    out[oo] = 1;
-    out[oo + 1] = 0;
-    out[oo + 2] = 0;
-    out[oo + 3] = 0;
-    return;
-  }
-  // Canonical hemisphere (w >= 0) keeps renderer slerps stable.
-  const sgn = w < 0 ? -1 / n : 1 / n;
-  out[oo] = w * sgn;
-  out[oo + 1] = x * sgn;
-  out[oo + 2] = y * sgn;
-  out[oo + 3] = z * sgn;
-}
 
 /**
  * Real Google DeepMind MuJoCo 4.1.0 WASM locomotion environment for the 3D robots.
@@ -197,7 +148,7 @@ export class MujocoRobotEnv {
 
     this.isGroundGeom = new Uint8Array(model.ngeom);
     this.isTorsoGeom = new Uint8Array(model.ngeom);
-    this.geomSpecs = this.buildGeomSpecs(jointToActuator);
+    this.geomSpecs = buildGeomSpecs(mj, model, this.torsoBody, jointToActuator);
     for (const spec of this.geomSpecs) {
       if (spec.role === 'ground' || spec.role === 'obstacle') this.isGroundGeom[spec.geomIndex] = 1;
       if (spec.bodyName === 'torso') this.isTorsoGeom[spec.geomIndex] = 1;
@@ -209,61 +160,6 @@ export class MujocoRobotEnv {
   private requireLive(): { model: MjModel; data: MjData } {
     if (!this.model || !this.data) throw new Error('MujocoRobotEnv has been disposed');
     return { model: this.model, data: this.data };
-  }
-
-  private buildGeomSpecs(jointToActuator: Map<number, number>): GeomVisualSpec[] {
-    const { model } = this.requireLive();
-    const mj = this.mj;
-    const T = mj.mjtGeom;
-    const shapeOf = new Map<number, GeomShape3D>([
-      [T.mjGEOM_PLANE.value, 'plane'],
-      [T.mjGEOM_SPHERE.value, 'sphere'],
-      [T.mjGEOM_ELLIPSOID.value, 'sphere'],
-      [T.mjGEOM_CAPSULE.value, 'capsule'],
-      [T.mjGEOM_CYLINDER.value, 'cylinder'],
-      [T.mjGEOM_BOX.value, 'box'],
-    ]);
-    const BODY = mj.mjtObj.mjOBJ_BODY.value;
-    const GEOM = mj.mjtObj.mjOBJ_GEOM.value;
-    const geomType = model.geom_type as Int32Array;
-    const geomSize = model.geom_size as Float64Array;
-    const geomRgba = model.geom_rgba as Float32Array;
-    const geomBody = model.geom_bodyid as Int32Array;
-    const jntBody = model.jnt_bodyid as Int32Array;
-
-    const bodyActuator = new Map<number, number>();
-    for (let j = 0; j < model.njnt; j++) {
-      const a = jointToActuator.get(j);
-      if (a !== undefined && !bodyActuator.has(jntBody[j])) bodyActuator.set(jntBody[j], a);
-    }
-
-    const specs: GeomVisualSpec[] = [];
-    for (let g = 0; g < model.ngeom; g++) {
-      const body = geomBody[g];
-      const name = mj.mj_id2name(model, GEOM, g) || `geom_${g}`;
-      const bodyName = mj.mj_id2name(model, BODY, body) || (body === 0 ? 'world' : `body_${body}`);
-      let role: GeomRole3D;
-      if (name === 'floor') role = 'ground';
-      else if (body === 0) role = 'obstacle';
-      else if (name.startsWith('ball_')) role = 'ball';
-      else if (name.startsWith('sensor') || name.includes('visor') || name.includes('lidar')) role = 'sensor';
-      else if (name.startsWith('foot_')) role = 'foot';
-      else if (body === this.torsoBody) role = 'torso';
-      else role = 'limb';
-      const spec: GeomVisualSpec = {
-        geomIndex: g,
-        name,
-        bodyName,
-        shape: shapeOf.get(geomType[g]) ?? 'box',
-        size: [geomSize[g * 3], geomSize[g * 3 + 1], geomSize[g * 3 + 2]],
-        rgba: [geomRgba[g * 4], geomRgba[g * 4 + 1], geomRgba[g * 4 + 2], geomRgba[g * 4 + 3]],
-        role,
-      };
-      const actuatorIndex = bodyActuator.get(body);
-      if (actuatorIndex !== undefined && (role === 'limb' || role === 'foot')) spec.actuatorIndex = actuatorIndex;
-      specs.push(spec);
-    }
-    return specs;
   }
 
   /** Static per-geom render descriptors (copied so callers cannot mutate env state). */
@@ -502,73 +398,14 @@ export class MujocoRobotEnv {
     return { act, torsoPos, contacts, reward };
   }
 
-  /** Same torso-vs-ground/obstacle test as collectContacts(), reading only the geom ids. */
   private torsoTouchesGround(): boolean {
-    const { data } = this.requireLive();
-    const ncon = data.ncon;
-    if (ncon === 0) return false;
-    const vec = data.contact;
-    try {
-      for (let c = 0; c < ncon; c++) {
-        const con = vec.get(c);
-        if (!con) continue;
-        const g1 = con.geom1;
-        const g2 = con.geom2;
-        con.delete();
-        if ((this.isGroundGeom[g1] && this.isTorsoGeom[g2]) || (this.isGroundGeom[g2] && this.isTorsoGeom[g1])) return true;
-      }
-    } finally {
-      vec.delete();
-    }
-    return false;
+    return torsoTouchesGround(this.requireLive().data, this.isGroundGeom, this.isTorsoGeom);
   }
 
   private collectContacts(): { list: ContactForce3D[]; torsoHit: boolean } {
     const { model, data } = this.requireLive();
-    const mj = this.mj;
-    const list: ContactForce3D[] = [];
-    let torsoHit = false;
-    const ncon = data.ncon;
-    if (ncon === 0 || !this.contactBuf) return { list, torsoHit };
-    const vec = data.contact;
-    try {
-      for (let c = 0; c < ncon; c++) {
-        const con = vec.get(c);
-        if (!con) continue;
-        try {
-          const g1 = con.geom1;
-          const g2 = con.geom2;
-          const ground1 = this.isGroundGeom[g1] === 1;
-          const ground2 = this.isGroundGeom[g2] === 1;
-          if (ground1 === ground2) continue;
-          if ((ground1 && this.isTorsoGeom[g2]) || (ground2 && this.isTorsoGeom[g1])) torsoHit = true;
-          if (list.length >= MAX_CONTACTS) continue;
-          mj.mj_contactForce(model, data, c, this.contactBuf);
-          const f = this.contactBuf.GetView() as Float64Array;
-          const fr = con.frame as Float64Array;
-          const p = con.pos as Float64Array;
-          // Contact-frame force -> world: rows of `frame` are normal, tangent1, tangent2.
-          // The force acts on geom2 along +normal; flip when the robot/ball is geom1.
-          const sign = ground1 ? 1 : -1;
-          const fx = sign * (f[0] * fr[0] + f[1] * fr[3] + f[2] * fr[6]);
-          const fy = sign * (f[0] * fr[1] + f[1] * fr[4] + f[2] * fr[7]);
-          const fz = sign * (f[0] * fr[2] + f[1] * fr[5] + f[2] * fr[8]);
-          const force: [number, number, number] = [finiteOr(fx), finiteOr(fy), finiteOr(fz)];
-          list.push({
-            pos: [finiteOr(p[0]), finiteOr(p[1]), finiteOr(p[2])],
-            force,
-            magnitude: Math.hypot(force[0], force[1], force[2]),
-            geom1: g1,
-            geom2: g2,
-          });
-        } finally {
-          con.delete();
-        }
-      }
-    } finally {
-      vec.delete();
-    }
-    return { list, torsoHit };
+    if (!this.contactBuf) return { list: [], torsoHit: false };
+    return collectContacts(this.mj, model, data, this.contactBuf, this.isGroundGeom, this.isTorsoGeom);
   }
 
   private buildFrame(

@@ -155,8 +155,8 @@ describe('MuJoCo RL 3D Studio App', () => {
   it('mounts cleanly in jsdom without WebGL and shows all 3 robot tabs, stage, and telemetry', async () => {
     render(<App />);
 
-    expect(screen.getByText('MuJoCo RL 3D Studio')).toBeInTheDocument();
-    expect(screen.getByText('DeepMind MuJoCo 4.1 WASM')).toBeInTheDocument();
+    expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('MuJoCo RL 3D');
+    expect(screen.getByText('MuJoCo 4.1 WASM')).toBeInTheDocument();
     expect(screen.getByTestId('three-stage')).toBeInTheDocument();
     expect(screen.getByTestId('three-canvas')).toBeInTheDocument();
     expect(screen.getByTestId('policy-hud-canvas')).toBeInTheDocument();
